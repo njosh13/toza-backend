@@ -13,6 +13,10 @@ return [
         'trim',
         explode(',', (string) env('FRONTEND_ORIGINS', 'http://localhost:3000')),
     ))),
+    'logos' => [
+        'disk' => env('LOGO_DISK', 'local'),
+        'directory' => trim((string) env('LOGO_DIRECTORY', 'logos'), '/'),
+    ],
 
     // Seed demo firm/users/matters in production too (staging only).
     'demo_seed' => (bool) env('DEMO_SEED', false),
