@@ -41,13 +41,14 @@ it('lets an administrator add a team member and sends the invitation', function 
 
     $response = $this->actingAs($this->admin)->postJson('/api/v1/users', newUserPayload(['email' => 'Zawadi@Example.COM']))
         ->assertCreated()
-        ->assertJsonStructure(['data' => ['id', 'name', 'email', 'role', 'avatar_url', 'is_advocate', 'active', 'last_login_at', 'created_at', 'updated_at', 'unread_notifications_count']])
+        ->assertJsonStructure(['data' => ['id', 'name', 'email', 'role', 'avatar_url', 'is_advocate', 'active', 'last_login_at', 'created_at', 'updated_at']])
         ->assertJsonPath('data.name', 'Zawadi Njoki')
         ->assertJsonPath('data.email', 'zawadi@example.com')
         ->assertJsonPath('data.role', 'associate')
         ->assertJsonPath('data.is_advocate', true)
         ->assertJsonPath('data.active', true)
-        ->assertJsonPath('data.last_login_at', null);
+        ->assertJsonPath('data.last_login_at', null)
+        ->assertJsonMissingPath('data.unread_notifications_count');
 
     $created = User::query()->where('email', 'zawadi@example.com')->firstOrFail();
 
