@@ -48,7 +48,7 @@ final class AuthController extends Controller
 
         User::query()->whereKey($user->getKey())->update(['last_login_at' => now()]);
 
-        return ApiResponse::item(new UserResource($user->refresh()));
+        return ApiResponse::item(UserResource::session($user->refresh()));
     }
 
     public function logout(Request $request): JsonResponse
@@ -62,7 +62,7 @@ final class AuthController extends Controller
 
     public function me(Request $request): JsonResponse
     {
-        return ApiResponse::item(new UserResource($request->user()));
+        return ApiResponse::item(UserResource::session($request->user()));
     }
 
     public function update(UpdateMeRequest $request): JsonResponse
@@ -71,6 +71,6 @@ final class AuthController extends Controller
         $user = $request->user();
         $user->update(['name' => $request->validated('name')]);
 
-        return ApiResponse::item(new UserResource($user->refresh()));
+        return ApiResponse::item(UserResource::session($user->refresh()));
     }
 }
