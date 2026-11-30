@@ -19,11 +19,22 @@ use InvalidArgumentException;
  */
 final class FirmLogo
 {
-    public const DISK = 'local';
 
     public const EXTENSIONS = ['png', 'jpg', 'webp', 'svg'];
 
     public function __construct(private readonly SvgSanitizer $svg) {}
+
+    /** The disk logos are stored on (config toza.logos.disk). */
+    public static function disk(): string
+    {
+        return (string) config('toza.logos.disk');
+    }
+
+    /** Where a firm's logos live on that disk (config toza.logos.directory). */
+    public static function directory(string $firmId): string
+    {
+        return config('toza.logos.directory')."/{$firmId}";
+    }
 
     public function store(Firm $firm, UploadedFile $file): void
     {
@@ -46,16 +57,16 @@ final class FirmLogo
         }
 
         $name = sha1($contents).'.'.$extension;
-        $path = "logos/{$firm->id}/{$name}";
+        $path = self::directory($firm->id)."/{$name}";
 
         $previous = $firm->logo_path;
 
-        Storage::disk(self::DISK)->put($path, $contents);
+        Storage::disk(self::disk())->put($path, $contents);
 
         $firm->forceFill(['logo_path' => $path, 'logo_url' => url("/api/v1/logos/{$firm->id}/{$name}")])->save();
 
         if ($previous !== null && $previous !== $path) {
-            Storage::disk(self::DISK)->delete($previous);
+            Storage::disk(self::disk())->delete($previous);
         }
     }
 
@@ -63,7 +74,7 @@ final class FirmLogo
     public function remove(Firm $firm): void
     {
         if ($firm->logo_path !== null) {
-            Storage::disk(self::DISK)->delete($firm->logo_path);
+            Storage::disk(self::disk())->delete($firm->logo_path);
         }
 
         $firm->forceFill(['logo_path' => null, 'logo_url' => null])->save();
