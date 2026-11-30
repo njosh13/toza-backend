@@ -47,7 +47,7 @@ final class FirmController extends Controller
                 $this->logo->remove($firm);
                 unset($data['logo_url']);
             } elseif ($firm->logo_path !== null && $data['logo_url'] !== $firm->logo_url) {
-                Storage::disk(FirmLogo::DISK)->delete($firm->logo_path);
+                Storage::disk(FirmLogo::disk())->delete($firm->logo_path);
                 $data['logo_path'] = null;
             }
         }
@@ -84,8 +84,8 @@ final class FirmController extends Controller
     /** GET /logos/{firm}/{file}: public and immutable (the file name is its content hash). */
     public function logoFile(string $firm, string $file): Response
     {
-        $disk = Storage::disk(FirmLogo::DISK);
-        $path = "logos/{$firm}/{$file}";
+        $disk = Storage::disk(FirmLogo::disk());
+        $path = FirmLogo::directory($firm)."/{$file}";
 
         if (preg_match('/^[0-9a-f]{40}\.('.implode('|', FirmLogo::EXTENSIONS).')$/', $file, $m) !== 1
             || preg_match('/^[0-9a-f-]{36}$/', $firm) !== 1
