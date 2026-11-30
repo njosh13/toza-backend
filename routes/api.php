@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\UserController;
+use App\Http\Controllers\Api\V1\ClientController;
+use App\Http\Controllers\FirmController;
+use App\Http\Controllers\Api\V1\MatterController;
+use App\Http\Controllers\Api\V1\OrderController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
@@ -16,4 +20,32 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::get('/users', [UserController::class, 'index']);
     Route::post('/users', [UserController::class, 'store']);
     Route::match(['put', 'patch'], '/users/{user}', [UserController::class, 'update']);
+
+    // Public and immutable (the file name is a content hash), so the letterhead canvas can load it cross-origin.
+// Put this BEFORE the auth group.
+Route::get('/logos/{firm}/{file}', [FirmController::class, 'logoFile']);
+
+// ...inside Route::middleware(['auth:web', 'active'])->group(...), after the /users routes:
+Route::get('/clients', [ClientController::class, 'index']);
+Route::post('/clients', [ClientController::class, 'store']);
+Route::get('/clients/{client}', [ClientController::class, 'show']);
+Route::match(['put', 'patch'], '/clients/{client}', [ClientController::class, 'update']);
+Route::delete('/clients/{client}', [ClientController::class, 'destroy']);
+
+Route::get('/matters', [MatterController::class, 'index']);
+Route::post('/matters', [MatterController::class, 'store']);
+Route::get('/matters/{matter}', [MatterController::class, 'show']);
+Route::match(['put', 'patch'], '/matters/{matter}', [MatterController::class, 'update']);
+Route::delete('/matters/{matter}', [MatterController::class, 'destroy']);
+Route::get('/matters/{matter}/billing-summary', [MatterController::class, 'billingSummary']);
+
+Route::get('/firm', [FirmController::class, 'show']);
+Route::match(['put', 'patch'], '/firm', [FirmController::class, 'update']);
+Route::post('/firm/logo', [FirmController::class, 'uploadLogo']);
+Route::delete('/firm/logo', [FirmController::class, 'destroyLogo']);
+
+Route::get('/order/versions', [OrderController::class, 'versions']);
+Route::get('/order/matter-types', [OrderController::class, 'matterTypes']);
+Route::get('/order/rules', [OrderController::class, 'rules']);
+Route::get('/order/addons', [OrderController::class, 'addOns']);
 });
