@@ -11,6 +11,8 @@ use App\Domain\Billing\Models\MatterClassification;
 use App\Domain\Billing\Services\ChargeableItemWriter;
 use App\Enums\CourtLevel;
 use App\Enums\FirmRole;
+use App\Enums\Forum;
+use App\Enums\MatterType;
 use App\Models\Client;
 use App\Models\Firm;
 use App\Models\Matter;
@@ -63,7 +65,11 @@ final class DemoSeeder extends Seeder
             $member->forceFill(['current_firm_id' => $firm->id])->save();
         }
 
+        $this->firmSettings($firm, wording: true, defaults: ['require_second_reviewer' => false, 'floor_protection_mode' => 'warn', 'reminder_lead_days' => [7, 3, 1]], website: 'https://kimondo.co.ke');
+
         $this->secondFirm();
+
+        $this->firmSettings($firm, wording: false, defaults: ['require_second_reviewer' => true, 'floor_protection_mode' => 'block', 'reminder_lead_days' => [14, 7, 2]]);
 
         app(CurrentFirm::class)->set($firm);
 
@@ -77,8 +83,12 @@ final class DemoSeeder extends Seeder
             return;
         }
 
-        $wanjiku = Client::create(['full_name' => 'Wanjiku Njeri', 'client_type' => 'individual', 'id_number' => '12345678', 'email' => 'wanjiku@example.com', 'phone' => '+254 711 111 111']);
-        $acme = Client::create(['full_name' => 'Acme Holdings Ltd', 'client_type' => 'company', 'kra_pin' => 'P000111222Y', 'email' => 'legal@acme.co.ke', 'address' => 'Westlands, Nairobi', 'is_withholding_agent' => true]);
+        $wanjiku = Client::create(['full_name' => 'Wanjiku Njeri', 'client_number' => 'CL-0001', 'client_type' => 'individual', 'id_number' => '12345678', 'kra_pin' => 'A012345678B', 'email' => 'wanjiku@example.com', 'phone' => '+254 711 111 111']);
+        $acme = Client::create(['full_name' => 'Acme Holdings Ltd', 'client_number' => 'CL-0002', 'client_type' => 'company', 'kra_pin' => 'P000111222Y', 'email' => 'legal@acme.co.ke', 'address' => 'Westlands, Nairobi', 'is_withholding_agent' => true]);
+        $savanna = Client::create(['full_name' => 'Savanna Logistics Ltd', 'client_number' => 'CL-0003', 'client_type' => 'company', 'kra_pin' => 'P051777666C', 'email' => 'directors@savanna.co.ke', 'phone' => '+254 722 333 444', 'address' => 'Mombasa Road, Nairobi']);
+        $mission = Client::create(['full_name' => "St. Luke's Mission Hospital", 'client_number' => 'CL-0004', 'client_type' => 'company', 'kra_pin' => 'P051555444D', 'email' => 'admin@stlukes.or.ke', 'is_vat_exempt' => true, 'vat_exemption_reference' => 'KRA/EXM/2026/014']);
+        $county = Client::create(['full_name' => 'County Government of Kajiado', 'client_number' => 'CL-0005', 'client_type' => 'government', 'kra_pin' => 'P051999888K', 'email' => 'legal@kajiado.go.ke', 'is_vat_exempt' => true, 'vat_exemption_reference' => 'KRA/EXM/2026/031']);
+        $kamau = Client::create(['full_name' => 'Joseph Kamau (Estate)', 'client_number' => 'CL-0006', 'client_type' => 'individual', 'id_number' => '8765432', 'phone' => '+254 733 555 666']);
 
         $writer = app(ChargeableItemWriter::class);
 
@@ -101,6 +111,8 @@ final class DemoSeeder extends Seeder
         MatterClassification::factory()->create(['matter_id' => $advice->id, 'firm_id' => $firm->id]);
         FeeAgreement::factory()->hourly(12_000_00)->create(['matter_id' => $advice->id, 'firm_id' => $firm->id, 'client_id' => $acme->id]);
         $writer->store($advice, ['kind' => 'time', 'aro_item_id' => aroItem('S5.HOURLY'), 'description' => 'Research and drafting of opinion', 'occurred_on' => now()->subDays(2)->toDateString(), 'quantity' => 3.5, 'unit' => 'hour', 'entered_cents' => 42_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
+
+        $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
     }
 
         /**
@@ -126,6 +138,74 @@ final class DemoSeeder extends Seeder
         }
 
         $current->forget();
+    }
+
+    /**
+     * Every matter type and status, spread across the team. Opening dates are
+     * relative to today so the dashboards always have recent work.
+     *
+     * @param  array<string, Client>  $c
+     * @param  array<string, User>  $u
+     */
+    private function moreMatters(Firm $firm, array $c, array $u): void
+    {
+        $day = fn (int $ago): string => now()->subDays($ago)->toDateString();
+
+        $rows = [
+            // [title, reference, client, type, forum, cause, value (KES), advocate|null, opened days ago, status, completed days ago]
+            ['Lease of Westlands office suite, Block B', 'LEASE/2026/009', 'acme', MatterType::Lease, Forum::NonContentious, null, 4_800_000, 'peter', 25, 'open', null],
+            ['Incorporation of Savanna Logistics Ltd', 'CORP/2026/004', 'savanna', MatterType::CompanyFormation, Forum::NonContentious, null, 1_000_000, 'amina', 40, 'completed', 16],
+            ['Registration of the "Tembo" trade mark (classes 25, 35)', 'TM/2026/012', 'savanna', MatterType::TradeMark, Forum::NonContentious, null, null, 'zawadi', 15, 'open', null],
+            ['Landlord distress claim — Milimani CMCC E345 of 2026', 'LIT/2026/011', 'acme', MatterType::SubordinateCourtLitigation, Forum::MagistratesCourt, 'CMCC E345 of 2026', 850_000, 'peter', 35, 'open', null],
+            ['Rent increase reference — BPRT 88 of 2026', 'TRIB/2026/002', 'wanjiku', MatterType::LandlordTenantTribunal, Forum::Tribunal, 'BPRT 88 of 2026', 360_000, 'peter', 18, 'open', null],
+            ['Controlled tenancy dispute — Rent Restriction Tribunal', 'TRIB/2026/003', 'mission', MatterType::RentRestrictionTribunal, Forum::Tribunal, 'RRT 14 of 2026', 120_000, null, 12, 'open', null],
+            ['Succession cause — Estate of the late Joseph Kamau', 'PROB/2026/006', 'kamau', MatterType::ProbateAdministration, Forum::HighCourt, 'P&A E501 of 2026', 18_500_000, 'amina', 55, 'open', null],
+            ['Tax appeal — Tax Appeals Tribunal TAT 12 of 2026', 'TRIB/2026/004', 'savanna', MatterType::OtherTribunal, Forum::Tribunal, 'TAT 12 of 2026', 3_200_000, 'zawadi', 30, 'open', null],
+            ['Industrial design registration — packaging range', 'IP/2026/005', 'savanna', MatterType::PatentDesign, Forum::NonContentious, null, null, null, 9, 'open', null],
+            ['Discharge of charge over LR No. 7785/55', 'CONV/2026/003', 'county', MatterType::Conveyance, Forum::NonContentious, null, 25_000_000, 'peter', 120, 'closed', 100],
+        ];
+
+        foreach ($rows as [$title, $reference, $client, $type, $forum, $cause, $valueKes, $advocate, $opened, $status, $completed]) {
+            Matter::create([
+                'client_id' => $c[$client]->id,
+                'responsible_advocate_id' => $advocate === null ? null : $u[$advocate]->id,
+                'title' => $title,
+                'reference' => $reference,
+                'matter_type' => $type,
+                'forum' => $forum,
+                'cause_number' => $cause,
+                'value_cents' => $valueKes === null ? null : $valueKes * 100,
+                'opened_on' => $day($opened),
+                'status' => $status,
+                'completed_on' => $completed === null ? null : $day($completed),
+            ]);
+        }
+    }
+
+    /**
+     * Placeholder letterhead wording and settings. ALL WORDING IS A PLACEHOLDER
+     * until an advocate approves it (api-contract Q14).
+     *
+     * @param  array<string, mixed>  $defaults
+     */
+    private function firmSettings(Firm $firm, bool $wording, array $defaults, ?string $website = null): void
+    {
+        $attributes = ['defaults' => $defaults, 'website' => $website];
+
+        if ($wording) {
+            $attributes += [
+                'estimate_terms' => ['This estimate is based on the Advocates (Remuneration) Order and is valid for 30 days.', 'Disbursements are charged at cost.'],
+                'bill_terms' => ['Payable within one month of delivery. Interest is chargeable on overdue amounts as the Order allows.'],
+                'engagement_terms' => ['We act for {{client}} in {{matter}} (file {{file_reference}}).'],
+                'election_notice' => ['Dear {{client}}, we elect to charge for {{matter}} (file {{file_reference}}) under Schedule 5. Dated {{date}}.'],
+                'certificate_62a' => ['Certificate of change of advocates: {{client}} changed advocates from {{previous_advocate}} on {{change_date}}.'],
+                'certificate_68a' => ['Certificate of default judgment entered on {{judgment_date}} for {{judgment_sum}}.'],
+                'bank_details' => ['Account name: Kimondo & Co. Advocates', 'Bank: Example Bank, Westlands Branch', 'Account number: 0000000000'],
+                'mpesa_details' => ['Paybill: 000000', 'Account: your bill number'],
+            ];
+        }
+
+        $firm->forceFill($attributes)->save();
     }
 }
 
