@@ -18,13 +18,27 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 final class UserResource extends JsonResource
 {
+    /**
+ * The session user (login, /auth/me, PATCH /auth/me) also carries the
+ * notification badge count; users in lists and team responses do not.
+ */
+public static function session(User $user): self
+{
+    $resource = new self($user);
+    $resource->withUnreadCount = true;
+
+    return $resource;
+}
+
+private bool $withUnreadCount = false;
+
     /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
         /** @var User $user */
         $user = $this->resource;
 
-        return [
+        $data = [
             'id' => $user->public_id,
             'name' => $user->name,
             'email' => $user->email,
@@ -35,9 +49,14 @@ final class UserResource extends JsonResource
             'last_login_at' => $user->last_login_at?->toIso8601ZuluString(),
             'created_at' => $user->created_at?->toIso8601ZuluString(),
             'updated_at' => $user->updated_at?->toIso8601ZuluString(),
-            // Filled in by Phase 7 (notifications).
-            'unread_notifications_count' => 0,
         ];
+
+        if ($this->withUnreadCount) {
+            // Filled in by Phase 7 (notifications).
+            $data['unread_notifications_count'] = 0;
+        }
+
+        return $data;
     }
 
     private function role(User $user): ?string
