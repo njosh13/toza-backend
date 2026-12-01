@@ -5,17 +5,16 @@ declare(strict_types=1);
 namespace App\Domain\Order;
 
 use App\Domain\Aro\Models\AroVersion;
+use App\Domain\Calculation\RuleCatalogue;
 use App\Enums\MatterType;
 
 /**
- * Read-only reference data for the frontend's forms (api-contract section 4).
- *
- * Versions and matter types come from the Order data and the MatterType enum.
- * RULES and ADD-ONS are the contract's catalogue: their codes, schedules and
- * parameters are firm, but the display text, rates and amounts are PLACEHOLDERS
- * until the engine (phase 4) owns them and an advocate signs the wording off
- * (open question Q8). `rate` and `amount` are display-only and stay null here
- * rather than repeat a number the mock invented.
+     * Read-only reference data for the frontend's forms (api-contract section 4).
+     *
+     * Versions and rules come from the Order data (rules through RuleCatalogue, which pairs
+     * each contract code with its engine modifiers); matter types come from the MatterType enum.
+     * The ADD-ON catalogue below (Rules 19-20) is still the contract's list: which Schedules each
+     * applies to awaits an advocate (open question Q11).
  */
 final class OrderReference
 {
@@ -31,12 +30,18 @@ final class OrderReference
             $versions = AroVersion::query()->orderBy('effective_from')->get();
         }
 
-        return $versions->map(fn (AroVersion $v) => [
+        return $versions->map(fn (AroVersion $v) => self::versionPayload($v))->values()->all();
+    }
+
+    /** @return array{id: string, name: string, commencement_date: string|null, source_notes: string|null} */
+    public static function versionPayload(AroVersion $v): array
+    {
+        return [
             'id' => $v->id,
             'name' => $v->legal_notice,
             'commencement_date' => $v->effective_from?->format('Y-m-d'),
             'source_notes' => $v->source_url,
-        ])->values()->all();
+        ];
     }
 
     /** @return list<array<string, mixed>> */
@@ -54,31 +59,7 @@ final class OrderReference
     /** @return list<array<string, mixed>> */
     public function rules(): array
     {
-        $special = [['key' => 'amount', 'label' => 'Amount', 'kind' => 'money']];
-        $count = fn (string $label): array => [['key' => 'count', 'label' => $label, 'kind' => 'integer']];
-
-        $rule = fn (string $code, string $text, string $effect, array $schedules, array $params = []): array => [
-            'code' => $code,
-            'citation' => 'Rule '.str_replace('_', '-', substr($code, 1)),
-            'short_text' => $text,
-            'effect' => $effect,
-            'rate' => null,
-            'amount' => null,
-            'applicable_schedules' => $schedules,
-            'params' => $params,
-        ];
-
-        return [
-            $rule('R4', 'Additional remuneration for exceptional dispatch (advocate and client only).', 'special_fee', self::ALL_SCHEDULES, $special),
-            $rule('R5', 'Special fee for exceptional importance or unusual complexity.', 'special_fee', self::ALL_SCHEDULES, $special),
-            $rule('R18A', 'Vendor\'s advocate adjustment.', 'percent_reduction', [1]),
-            $rule('R29', 'Reduction where the same advocate acts for more than one party.', 'percent_reduction', [1]),
-            $rule('R32_44', 'Adjustment on a charge or lease transaction.', 'percent_reduction', [1, 2]),
-            $rule('R33', 'Adjustment on a charge.', 'percent_reduction', [1]),
-            $rule('R34_36', 'Adjustment on a sale or charge.', 'percent_reduction', [1]),
-            $rule('R41', 'Additional fee for each additional party.', 'fixed_add', [1, 2], $count('Number of additional parties')),
-            $rule('R46', 'Additional fee per unit.', 'fixed_add', [1], $count('Number of units')),
-        ];
+        return (new RuleCatalogue)->reference(AroVersion::current());
     }
 
     /** @return list<array{code: string, item: string, rule_reference: string, applicable_schedules: list<int>}> */
