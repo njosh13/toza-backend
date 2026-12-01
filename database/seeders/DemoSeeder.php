@@ -69,8 +69,6 @@ final class DemoSeeder extends Seeder
 
         $this->secondFirm();
 
-        $this->firmSettings($firm, wording: false, defaults: ['require_second_reviewer' => true, 'floor_protection_mode' => 'block', 'reminder_lead_days' => [14, 7, 2]]);
-
         app(CurrentFirm::class)->set($firm);
 
         $version = AroVersion::current();
@@ -130,11 +128,13 @@ final class DemoSeeder extends Seeder
         $firm->users()->syncWithoutDetaching([$partner->id => ['role' => FirmRole::Partner->value]]);
         $partner->forceFill(['current_firm_id' => $firm->id])->save();
 
+        $this->firmSettings($firm, wording: false, defaults: ['require_second_reviewer' => true, 'floor_protection_mode' => 'block', 'reminder_lead_days' => [14, 7, 2]]);
+
         $current = app(CurrentFirm::class);
         $current->set($firm);
 
         if (! Client::query()->exists()) {
-            Client::create(['full_name' => 'Mwangi Traders Ltd', 'client_type' => 'company', 'kra_pin' => 'P000333444Z', 'email' => 'info@mwangitraders.co.ke']);
+            Client::create(['full_name' => 'Mwangi Traders Ltd', 'client_number' => 'CL-0001', 'client_type' => 'company', 'kra_pin' => 'P000333444Z', 'email' => 'info@mwangitraders.co.ke']);
         }
 
         $current->forget();
