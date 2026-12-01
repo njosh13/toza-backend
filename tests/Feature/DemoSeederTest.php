@@ -43,18 +43,13 @@ it('gives every demo user the password "password"', function () {
 
 it('hides other associates\' matters from an associate but not from a partner', function () {
     $amina = ($this->as)('associate@example.com');
-    expect(Matter::query()->visibleTo($amina)->pluck('title')->all())->toHaveCount(1)
-        ->and(Matter::query()->visibleTo($amina)->first()->responsible_advocate_id)->toBe($amina->id);
-
-    $zawadi = ($this->as)('associate2@example.com');
-    expect(Matter::query()->visibleTo($zawadi)->count())->toBe(1);
-
-    $partner = ($this->as)('test@example.com');
-    expect(Matter::query()->visibleTo($partner)->count())->toBe(3);
-
     expect(Matter::query()->visibleTo($amina)->pluck('title')->all())->toHaveCount(3)
     ->and(Matter::query()->visibleTo($amina)->pluck('responsible_advocate_id')->unique()->all())->toBe([$amina->id]);
+
+    $zawadi = ($this->as)('associate2@example.com');
     expect(Matter::query()->visibleTo($zawadi)->count())->toBe(3);
+
+    $partner = ($this->as)('test@example.com');
     expect(Matter::query()->visibleTo($partner)->count())->toBe(13);
 });
 
@@ -96,7 +91,7 @@ it('gives the firm profile placeholder wording and the second firm different set
     ($this->as)('admin@example.com');
     $kimondo = $this->getJson('/api/v1/firm')->assertOk()->json('data');
 
-    expect($kimondo['bill_terms'])->not->toBeEmpty()->and($kimondo['address_lines'])->toBe(['Reinsurance Plaza, 4th Floor', 'Taifa Road, Nairobi'])
+    expect($kimondo['bill_terms'])->not->toBeEmpty()->and($kimondo['address_lines'])->toBe(["Reinsurance Plaza, 4th Floor", "Taifa Road, Nairobi"])
         ->and($kimondo['defaults']['floor_protection_mode'])->toBe('warn');
 
     ($this->as)('mutua@example.com');
