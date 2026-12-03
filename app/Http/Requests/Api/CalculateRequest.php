@@ -20,7 +20,7 @@ use Illuminate\Validation\Rule;
  * negative or fractional money. A missing figure is not an error (the answer is
  * complete=false with the missing paths).
  */
-final class CalculateRequest extends FormRequest
+class CalculateRequest extends FormRequest
 {
     private const BASES = ['scale', 'schedule5_hourly', 'negotiated'];
 
@@ -87,7 +87,7 @@ final class CalculateRequest extends FormRequest
             'litigation.payment_into_court.amount' => ['required_with:litigation.payment_into_court', 'integer', 'min:0'],
             'flow' => ['nullable', 'array'],
             'flow.kind' => ['required_with:flow', Rule::in(array_keys(self::FLOWS))],
-            'flow.answers' => ['required_with:flow', 'array'],
+            'flow.answers' => ['present_with:flow.kind', 'array'],
         ];
 
         if ($this->forBill()) {
