@@ -19,6 +19,7 @@ use App\Support\OrderCalendar;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Enums\EstimateStatus;
 
 /** Matters follow the ownership scope: an associate sees only their own (404 on others). */
 final class MatterController extends Controller
@@ -31,7 +32,7 @@ final class MatterController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $query = Visible::scopedList(Matter::class, $request, $user)->with($this->with($request));
+        $query = Visible::scopedList(Matter::class, $request, $user)->with($this->with($request))->withExists(['estimates as election_estimate_exists' => $this->electionEstimates(...)]);
 
         // `filter[responsible_advocate_id]` carries a user's public id.
         $filter = $request->query('filter');
@@ -101,6 +102,14 @@ final class MatterController extends Controller
             throw new InvalidStateException('This matter has bills and cannot be deleted.', 'has_bills');
         }
 
+        if ($record->estimates()->exists()) {
+            throw new InvalidStateException('This matter has estimates and cannot be deleted.', 'has_estimates');
+        }
+
+        if ($record->engagementLetters()->exists()) {
+            throw new InvalidStateException('This matter has an engagement letter and cannot be deleted.', 'has_engagement_letters');
+        }
+
         $record->delete();
 
         return ApiResponse::noContent();
@@ -143,6 +152,14 @@ final class MatterController extends Controller
         $include = $request->query('include');
         $includes = is_array($include) ? $include : explode(',', (string) $include);
 
-        return in_array('client', array_map('trim', $includes), true) ? ['client', 'responsibleAdvocate'] : ['responsibleAdvocate'];
+        $relations = ['responsibleAdvocate', 'engagementLetters:id,matter_id,status'];
+
+        return in_array('client', array_map('trim', $includes), true) ? ['client', ...$relations] : $relations;
+    }
+
+    /** Estimates that make the Rule 22 election necessary (see Matter::schedule5ElectionRequired). */
+    private function electionEstimates(Builder $query): void
+    {
+        $query->whereIn('status', array_map(fn (EstimateStatus $s) => $s->value, Matter::ELECTION_ESTIMATE_STATUSES))->where('basis', 'schedule5_hourly');
     }
 }
