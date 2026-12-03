@@ -38,9 +38,9 @@ final class MatterResource extends JsonResource
             'responsible_advocate_id' => $this->advocatePublicId($matter),
             'schedule5_election_notice_on' => $matter->schedule5_election_notice_on?->format('Y-m-d'),
             // Derived. Both stay at their neutral value until estimates, letters and
-            // bills carry the contract lifecycle (phases 5 and 6).
-            'engagement_letter_status' => 'none',
-            'schedule5_election_required' => false,
+            // Derived, never stored. The election also looks at bills once they carry the contract lifecycle (Phase 6).
+            'engagement_letter_status' => $matter->engagementLetterStatus(),
+            'schedule5_election_required' => $matter->schedule5ElectionRequired(),
             'notes' => $matter->description,
             'created_at' => $matter->created_at?->toIso8601ZuluString(),
             'updated_at' => $matter->updated_at?->toIso8601ZuluString(),
