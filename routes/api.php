@@ -9,6 +9,8 @@ use App\Http\Controllers\Api\V1\FirmController;
 use App\Http\Controllers\Api\V1\MatterController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\CalculationController;
+use App\Http\Controllers\Api\V1\EngagementLetterController;
+use App\Http\Controllers\Api\V1\EstimateController;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
@@ -49,4 +51,23 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
 
     Route::post('/estimates/calculate', [CalculationController::class, 'estimate'])->middleware('throttle:calculate');
     Route::post('/bills/calculate', [CalculationController::class, 'bill'])->middleware('throttle:calculate');
+
+    // `/estimates/calculate` is registered above, so the {estimate} routes cannot swallow it.
+    Route::get('/estimates', [EstimateController::class, 'index']);
+    Route::post('/estimates', [EstimateController::class, 'store']);
+    Route::get('/estimates/{estimate}', [EstimateController::class, 'show']);
+    Route::match(['put', 'patch'], '/estimates/{estimate}', [EstimateController::class, 'update']);
+    Route::delete('/estimates/{estimate}', [EstimateController::class, 'destroy']);
+    Route::post('/estimates/{estimate}/send', [EstimateController::class, 'send']);
+    Route::post('/estimates/{estimate}/accept', [EstimateController::class, 'accept']);
+    Route::post('/estimates/{estimate}/decline', [EstimateController::class, 'decline']);
+    Route::post('/estimates/{estimate}/revise', [EstimateController::class, 'revise']);
+    Route::post('/estimates/{estimate}/convert', [EstimateController::class, 'convert']);
+
+    Route::get('/matters/{matter}/engagement-letters', [EngagementLetterController::class, 'index']);
+    Route::post('/matters/{matter}/engagement-letters', [EngagementLetterController::class, 'store']);
+    Route::match(['put', 'patch'], '/engagement-letters/{letter}', [EngagementLetterController::class, 'update']);
+    Route::delete('/engagement-letters/{letter}', [EngagementLetterController::class, 'destroy']);
+    Route::post('/engagement-letters/{letter}/issue', [EngagementLetterController::class, 'issue']);
+    Route::post('/engagement-letters/{letter}/sign', [EngagementLetterController::class, 'sign']);
 });
