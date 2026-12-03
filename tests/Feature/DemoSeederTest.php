@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Database\Seeders\DemoSeeder;
 use App\Enums\MatterType;
+use App\Models\EngagementLetter;
+use App\Models\Estimate;
 
 beforeEach(function () {
     seedAro();
@@ -118,4 +120,49 @@ it('lets each associate list only their own three matters over the API', functio
 
     ($this->as)('associate2@example.com');
     expect($this->getJson('/api/v1/matters')->json('meta.total'))->toBe(3);
+});
+
+it('seeds an estimate in every status, including a prospect\'s and a revised one', function () {
+    ($this->as)('test@example.com');
+
+    $estimates = Estimate::query()->get();
+    expect($estimates->pluck('status')->map->value->unique()->sort()->values()->all())
+        ->toBe(['accepted', 'converted', 'declined', 'draft', 'expired', 'sent', 'superseded'])
+        ->and($estimates->whereNull('client_id')->whereNotNull('prospect')->count())->toBe(1)
+        ->and($estimates->where('version', 2)->count())->toBe(1)
+        ->and($estimates->where('status', 'declined')->first()->decline_reason)->not->toBeEmpty()
+        ->and($estimates->pluck('number')->unique()->count())->toBe($estimates->count() - 1);
+
+    $response = $this->getJson('/api/v1/estimates?per_page=100')->assertOk();
+    assertContract($response, 'estimateListResponse');
+    expect($response->json('meta.total'))->toBe($estimates->count());
+});
+
+it('seeds an engagement letter in each status and a Rule 22 election to act on', function () {
+    ($this->as)('test@example.com');
+
+    expect(EngagementLetter::query()->pluck('status')->map->value->sort()->values()->all())->toBe(['draft', 'issued', 'signed']);
+
+    $matters = collect($this->getJson('/api/v1/matters?per_page=100')->json('data'));
+    expect($matters->pluck('engagement_letter_status')->unique()->sort()->values()->all())->toBe(['draft', 'issued', 'none', 'signed'])
+        ->and($matters->where('schedule5_election_required', true)->pluck('file_reference')->all())->toBe(['PROB/2026/006']);
+
+    $sale = Matter::query()->where('reference', 'CONV/2026/014')->firstOrFail();
+    $letters = $this->getJson("/api/v1/matters/{$sale->id}/engagement-letters")->assertOk();
+    assertContract($letters, 'engagementLettersResponse');
+});
+
+it('lets an associate see only the estimates they wrote or on their own matters', function () {
+    $amina = ($this->as)('associate@example.com');
+
+    $rows = collect($this->getJson('/api/v1/estimates?per_page=100')->json('data'));
+    expect($rows)->not->toBeEmpty();
+
+    foreach ($rows as $row) {
+        $estimate = Estimate::query()->findOrFail($row['id']);
+        $own = $estimate->created_by === $amina->id || ($estimate->matter?->responsible_advocate_id === $amina->id);
+        expect($own)->toBeTrue($row['number']);
+    }
+
+    expect($rows->count())->toBeLessThan(Estimate::query()->count());
 });
