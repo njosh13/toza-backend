@@ -15,6 +15,7 @@ use App\Http\Resources\Api\ClientResource;
 use App\Models\Client;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use App\Models\Estimate;
 
 /** Clients are visible to every role (api-contract section 2). */
 final class ClientController extends Controller
@@ -71,6 +72,10 @@ final class ClientController extends Controller
 
         if ($record->matters()->exists()) {
             throw new InvalidStateException('This client has matters and cannot be deleted.', 'has_matters');
+        }
+
+        if (Estimate::query()->where('client_id', $record->id)->exists()) {
+            throw new InvalidStateException('This client has estimates and cannot be deleted.', 'has_estimates');
         }
 
         $record->delete();
