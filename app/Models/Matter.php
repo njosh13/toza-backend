@@ -10,6 +10,8 @@ use App\Domain\Billing\Models\FeeAgreement;
 use App\Domain\Billing\Models\MatterClassification;
 use App\Enums\CourtLevel;
 use App\Enums\FeeAgreementType;
+use App\Enums\EngagementLetterStatus;
+use App\Enums\EstimateStatus;
 use App\Tenancy\BelongsToFirm;
 use Database\Factories\MatterFactory;
 use Illuminate\Database\Eloquent\Attributes\UseFactory;
@@ -140,6 +142,54 @@ final class Matter extends Model
     public function bills(): HasMany
     {
         return $this->hasMany(Bill::class);
+    }
+
+    /** @return HasMany<Estimate, $this> */
+    public function estimates(): HasMany
+    {
+        return $this->hasMany(Estimate::class);
+    }
+
+    /** @return HasMany<EngagementLetter, $this> */
+    public function engagementLetters(): HasMany
+    {
+        return $this->hasMany(EngagementLetter::class)->latest();
+    }
+
+    /**
+     * Derived (never stored): none, draft, issued or signed: the most advanced of the matter's letters.
+     * Uses the loaded relation when there is one, so lists do not query per row.
+     */
+    public function engagementLetterStatus(): string
+    {
+        $statuses = $this->relationLoaded('engagementLetters')
+            ? $this->engagementLetters->pluck('status')
+            : $this->engagementLetters()->pluck('status');
+
+        $best = $statuses->sortByDesc(fn (EngagementLetterStatus $s) => $s->rank())->first();
+
+        return $best?->value ?? 'none';
+    }
+
+    /** Statuses of an estimate that count as "sent to the client" for the Rule 22 election. */
+    public const ELECTION_ESTIMATE_STATUSES = [EstimateStatus::Sent, EstimateStatus::Accepted, EstimateStatus::Converted];
+
+    /**
+     * Derived (never stored): Rule 22. True when a sent, accepted or converted estimate on this matter is charged
+     * on Schedule 5 although the matter's own Schedule is not 5. (Bills join in once they carry the contract
+     * lifecycle, Phase 6.) `withExists` can pre-load it for a list as `election_estimate_exists`.
+     */
+    public function schedule5ElectionRequired(): bool
+    {
+        if ($this->schedule() === 5) {
+            return false;
+        }
+
+        if (array_key_exists('election_estimate_exists', $this->attributes)) {
+            return (bool) $this->attributes['election_estimate_exists'];
+        }
+
+        return $this->estimates()->whereIn('status', array_map(fn (EstimateStatus $s) => $s->value, self::ELECTION_ESTIMATE_STATUSES))->where('basis', 'schedule5_hourly')->exists();
     }
 
     public function activeAgreement(FeeAgreementType $type): ?FeeAgreement
