@@ -19,6 +19,11 @@ use App\Models\Matter;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Database\Seeder;
+use App\Domain\Calculation\CalculationInput;
+use App\Domain\Estimate\EngagementLetterWorkflow;
+use App\Domain\Estimate\EstimateDraft;
+use App\Domain\Estimate\EstimateWorkflow;
+use App\Models\Estimate;
 
 /**
  * A firm, two users (reviewer + publisher for the two-person gate), clients
@@ -111,9 +116,89 @@ final class DemoSeeder extends Seeder
         $writer->store($advice, ['kind' => 'time', 'aro_item_id' => aroItem('S5.HOURLY'), 'description' => 'Research and drafting of opinion', 'occurred_on' => now()->subDays(2)->toDateString(), 'quantity' => 3.5, 'unit' => 'hour', 'entered_cents' => 42_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
 
         $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
+        $this->estimatesAndLetters($firm->refresh(), compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina'));
     }
 
-        /**
+    /**
+     * An estimate in every status (including a prospect's and a revised one) and an engagement letter in each
+     * status, all made through the same workflow the API uses. Dates are relative to today.
+     *
+     * @param  array<string, Client>  $c
+     * @param  array<string, User>  $u
+     */
+    private function estimatesAndLetters(Firm $firm, array $c, array $u): void
+    {
+        $workflow = app(EstimateWorkflow::class);
+        $letters = app(EngagementLetterWorkflow::class);
+        $day = fn (int $ago): string => now()->subDays($ago)->toDateString();
+        $matter = fn (string $reference): Matter => Matter::query()->where('reference', $reference)->firstOrFail();
+
+        $make = function (User $author, MatterType $type, array $inputs, ?Client $client, ?Matter $matter = null, array $extra = [], ?array $prospect = null, ?string $notes = null) use ($workflow, $firm): Estimate {
+            $input = new CalculationInput(
+                matterType: $type,
+                matterDate: now()->toDateString(),
+                basis: $extra['basis'] ?? $type->defaultBasis(),
+                inputs: $inputs,
+                hourly: $extra['hourly'] ?? null,
+                clientId: $client?->id,
+                taxFlags: ['is_vat_exempt' => false, 'is_withholding_agent' => false],
+            );
+
+            return $workflow->create(new EstimateDraft($input, $client?->id, $prospect, $matter?->id, $notes), $author, $firm);
+        };
+
+        // Accepted, with a signed engagement letter: the sale.
+        $sale = $matter('CONV/2026/014');
+        $accepted = $make($u['amina'], MatterType::Conveyance, ['consideration' => 10_000_000_00], $c['wanjiku'], $sale, notes: 'Purchase of LR No. 209/1234.');
+        $workflow->send($accepted, $u['amina'], $day(18), null, null);
+        $workflow->accept($accepted, $day(15));
+        $letter = $letters->create($sale, null, $accepted->id, $u['amina']);
+        $letters->issue($letter, $day(14));
+        $letters->sign($letter, $day(12));
+
+        // Sent, with an issued letter: the lease.
+        $lease = $matter('LEASE/2026/009');
+        $sent = $make($u['peter'], MatterType::Lease, ['annual_rent' => 4_800_000_00], $c['acme'], $lease);
+        $workflow->send($sent, $u['peter'], $day(5), null, null);
+        $letter = $letters->create($lease, 'Preparation of the lease of the Westlands office suite.', $sent->id, $u['peter']);
+        $letters->issue($letter, $day(4));
+
+        // Converted, with a draft letter: the incorporation.
+        $corp = $matter('CORP/2026/004');
+        $converted = $make($u['amina'], MatterType::CompanyFormation, ['nominal_capital' => 1_000_000_00], $c['savanna'], $corp);
+        $workflow->send($converted, $u['amina'], $day(44), $day(14), null);
+        $workflow->accept($converted, $day(42));
+        $workflow->convert($converted, $u['amina'], null, null);
+        $letters->create($corp, null, $converted->id, $u['amina']);
+
+        // Declined with a reason: the trade mark.
+        $declined = $make($u['amina'], MatterType::TradeMark, ['classes' => 2], $c['savanna'], $matter('TM/2026/012'));
+        $workflow->send($declined, $u['amina'], $day(10), null, null);
+        $workflow->decline($declined, 'The client found the fee too high and will instruct another firm.');
+
+        // A draft: Schedule 5 hourly on a Schedule 5 matter.
+        $make($u['peter'], MatterType::GeneralBusiness, [], $c['acme'], $matter('GEN/2026/031'), ['hourly' => ['hours' => 10, 'rate' => 12_000_00]]);
+
+        // Rule 22 election: Schedule 5 hourly chosen for a probate matter (Schedule 10), sent.
+        $election = $make($u['amina'], MatterType::ProbateAdministration, ['estate_value' => 18_500_000_00], $c['kamau'], $matter('PROB/2026/006'), ['basis' => 'schedule5_hourly', 'hourly' => ['hours' => 20, 'rate' => 10_000_00]]);
+        $workflow->send($election, $u['amina'], $day(3), null, null);
+
+        // A prospect's estimate (no client record yet), sent.
+        $prospect = $make($u['peter'], MatterType::Conveyance, ['consideration' => 6_500_000_00], null, null, prospect: ['name' => 'Njoroge Properties Ltd', 'email' => 'info@njoroge.co.ke', 'phone' => '+254 700 123 456', 'is_vat_exempt' => false, 'is_withholding_agent' => true]);
+        $workflow->send($prospect, $u['peter'], $day(2), null, null);
+
+        // Expired: sent long ago, valid for 30 days, then the daily job ran.
+        $expired = $make($u['peter'], MatterType::Conveyance, ['consideration' => 3_000_000_00], $c['county']);
+        $workflow->send($expired, $u['peter'], $day(60), null, null);
+        $workflow->expireDue();
+
+        // Revised: v1 (superseded) and v2 (a draft).
+        $v1 = $make($u['amina'], MatterType::Lease, ['annual_rent' => 1_200_000_00], $c['mission']);
+        $workflow->send($v1, $u['amina'], $day(8), null, null);
+        $workflow->revise($v1, $u['amina']);
+    }
+
+    /**
      * A second, unrelated firm with one partner and one client: proves tenant
      * isolation (nobody in Kimondo & Co. can see, list or edit any of it).
      */
