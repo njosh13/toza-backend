@@ -6,6 +6,8 @@ namespace App\Domain\Billing\Services;
 
 use App\Enums\BillStatus;
 use App\Models\Matter;
+use App\Enums\EstimateStatus;
+use App\Models\Estimate;
 
 /**
  * GET /matters/{id}/billing-summary (api-contract section 6).
@@ -30,11 +32,23 @@ final class MatterBillingSummary
 
         return [
             'matter_id' => $matter->id,
-            'estimated_total' => null,
+            'estimated_total' => $this->estimatedTotal($matter),
             'billed_total' => $billedTotal,
             'collected_total' => $collected,
             'outstanding_total' => max(0, $billedTotal - $collected),
             'still_chargeable' => [],
         ];
+    }
+
+    /** The total (with VAT) of the matter's latest draft, sent or accepted estimate; null when it has none. */
+    private function estimatedTotal(Matter $matter): ?int
+    {
+        $total = Estimate::query()
+            ->where('matter_id', $matter->id)
+            ->whereIn('status', [EstimateStatus::Draft->value, EstimateStatus::Sent->value, EstimateStatus::Accepted->value])
+            ->orderByDesc('created_at')->orderByDesc('version')
+            ->value('total_cents');
+
+        return $total === null ? null : (int) $total;
     }
 }
