@@ -14,6 +14,7 @@ use App\Http\Api\Visible;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\SaveMatterRequest;
 use App\Http\Resources\Api\MatterResource;
+use App\Models\Bill;
 use App\Models\Matter;
 use App\Models\User;
 use App\Support\OrderCalendar;
@@ -32,7 +33,10 @@ final class MatterController extends Controller
         /** @var User $user */
         $user = $request->user();
 
-        $query = Visible::scopedList(Matter::class, $request, $user)->with($this->with($request))->withExists(['estimates as election_estimate_exists' => $this->electionEstimates(...)]);
+        $query = Visible::scopedList(Matter::class, $request, $user)->with($this->with($request))->withExists([
+            'estimates as election_estimate_exists' => $this->electionEstimates(...),
+            'bills as election_bill_exists' => fn (Builder $q) => $q->whereIn('status', Bill::ELECTION_STATUSES)->where('basis', 'schedule5_hourly'),
+        ]);
 
         // `filter[responsible_advocate_id]` carries a user's public id.
         $filter = $request->query('filter');
@@ -65,7 +69,8 @@ final class MatterController extends Controller
     /** POST /matters */
     public function store(SaveMatterRequest $request): JsonResponse
     {
-        $columns = $this->completion($request->columns(), null);
+        $columns = $request->columns();
+        $columns = $this->completion($columns, null);
 
         $matter = Matter::create($columns);
 
@@ -91,7 +96,7 @@ final class MatterController extends Controller
         return ApiResponse::item(new MatterResource($record->refresh()->load($this->with($request))));
     }
 
-    /** DELETE /matters/{matter}: a matter with bills is kept (409). */
+    /** DELETE /matters/{matter}: a matter with bills, estimates or an engagement letter is kept (409). */
     public function destroy(Request $request, string $matter): JsonResponse
     {
         /** @var User $user */
