@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Enums;
 
 /** The bill lifecycle (api-contract sections 3 and 8). Settlement (paid or not) is derived, never stored. */
-enum BillStatus: string
+enum SettlementState: string
 {
     case Draft = 'draft';
     case Reviewed = 'reviewed';
