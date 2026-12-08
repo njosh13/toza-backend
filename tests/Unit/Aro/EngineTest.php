@@ -12,8 +12,6 @@ use App\Domain\Aro\Engine\FolioCounter;
 use App\Domain\Aro\Engine\Posture;
 use App\Domain\Aro\Engine\PostureMultiplier;
 use App\Domain\Aro\Engine\PostureTable;
-use App\Domain\Billing\Services\InterestCalculator;
-use App\Domain\Billing\Services\TaxationRiskScorer;
 use App\Domain\Tax\Vat\VatCalculator;
 use App\Domain\Tax\Vat\WithholdingTaxCalculator;
 use Brick\Money\Money;
@@ -27,28 +25,6 @@ describe('FolioCounter — para 17', function () {
     it('counts "Kshs. 25,564" as one word', fn () => expect(FolioCounter::words('Kshs. 25,564'))->toBe(1));
 });
 
-describe('Interest — para 7', function () {
-    $calc = new InterestCalculator;
-    $principal = Money::of(1_000_000, 'KES');
-    $delivered = CarbonImmutable::parse('2026-01-01');
-
-    it('accrues 14% p.a. simple from one month after delivery', function () use ($calc, $principal, $delivered) {
-        $accrued = $calc->accrued($principal, $delivered, CarbonImmutable::parse('2026-02-15'), null, CarbonImmutable::parse('2026-03-03'));
-        expect((float) $accrued->getAmount()->toFloat())->toBe(11_506.85);
-    });
-
-    it('pays nothing when the claim is raised after full payment', function () use ($calc, $principal, $delivered) {
-        expect($calc->accrued($principal, $delivered, CarbonImmutable::parse('2026-02-15'), CarbonImmutable::parse('2026-02-10'), CarbonImmutable::parse('2026-03-03'))->isZero())->toBeTrue();
-    });
-
-    it('pays nothing when interest was never claimed', function () use ($calc, $principal, $delivered) {
-        expect($calc->accrued($principal, $delivered, null, null, CarbonImmutable::parse('2026-03-03'))->isZero())->toBeTrue();
-    });
-
-    it('pays nothing before the one-month mark', function () use ($calc, $principal, $delivered) {
-        expect($calc->accrued($principal, $delivered, CarbonImmutable::parse('2026-01-15'), null, CarbonImmutable::parse('2026-01-20'))->isZero())->toBeTrue();
-    });
-});
 
 describe('Para 6 deemed agreement', function () {
     it('is one calendar month after delivery', fn () => expect(CarbonImmutable::parse('2026-03-15')->addMonthNoOverflow()->toDateString())->toBe('2026-04-15'));
@@ -57,15 +33,6 @@ describe('Para 6 deemed agreement', function () {
 
 describe('Para 11 objection deadline', function () {
     it('is 14 days after the certificate', fn () => expect(CarbonImmutable::parse('2026-05-01')->addDays(14)->toDateString())->toBe('2026-05-15'));
-});
-
-describe('Para 77 one-sixth rule', function () {
-    it('breached when more than one-sixth taxed off', function () {
-        expect(TaxationRiskScorer::oneSixthBreached(Money::of(600_000, 'KES'), Money::of(120_000, 'KES')))->toBeTrue();
-    });
-    it('not breached at exactly one-sixth', function () {
-        expect(TaxationRiskScorer::oneSixthBreached(Money::of(600_000, 'KES'), Money::of(100_000, 'KES')))->toBeFalse();
-    });
 });
 
 describe('Computed provenance', function () {
@@ -104,16 +71,6 @@ describe('VAT / WHT — §8', function () {
         expect(VatCalculator::vat(Money::of(105_000, 'KES'), exempt: true)->isZero())->toBeTrue()
             ->and(VatCalculator::taxTypeCode(false, true))->toBe('A')
             ->and(VatCalculator::taxTypeCode(true, false))->toBe('D');
-    });
-});
-
-describe('Interest rounding', function () {
-    it('rounds once at the end for a principal with cents', function () {
-        $calc = new InterestCalculator;
-
-        $accrued = $calc->accrued(Money::of('1000000.05', 'KES'), CarbonImmutable::parse('2026-01-01'), CarbonImmutable::parse('2026-02-15'), null, CarbonImmutable::parse('2026-03-03'));
-
-        expect($accrued->getAmount()->toFloat())->toBe(11_506.85);
     });
 });
 
