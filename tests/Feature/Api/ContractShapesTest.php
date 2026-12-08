@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use App\Domain\Billing\Models\Bill;
+use App\Models\Bill;
 use App\Enums\FirmRole;
 use App\Models\Client;
 use App\Models\Firm;
@@ -52,9 +52,9 @@ it('matches the matter schemas, with and without the embedded client', function 
 });
 
 it('matches the billing summary schema', function () {
-    Bill::factory()->create(['matter_id' => $this->matter->id, 'status' => 'issued', 'total_cents' => 1_000_00]);
+    Bill::factory()->issued()->create(['matter_id' => $this->matter->id, 'total_cents' => 1_000_00]);
 
-    assertContract($this->getJson("/api/v1/matters/{$this->matter->id}/billing-summary"), 'billingSummaryResponse');
+    assertContract($this->getJson("/api/v1/matters/{$matter->id}/billing-summary"), 'billingSummaryResponse');
 });
 
 it('matches the user and session schemas', function () {
