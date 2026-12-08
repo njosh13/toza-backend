@@ -10,3 +10,6 @@ Artisan::command('inspire', function () {
 
 // Nairobi calendar days (api-contract section 13): sent estimates expire once valid_until has passed.
 Schedule::command('estimates:expire')->dailyAt('00:10')->timezone('Africa/Nairobi');
+
+// Rule 6: issued bills past their deemed-agreement date become agreed. After the estimate expiry job.
+Schedule::command('bills:deem-agreed')->dailyAt('00:20')->timezone('Africa/Nairobi');
