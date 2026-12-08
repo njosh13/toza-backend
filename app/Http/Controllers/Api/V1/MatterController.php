@@ -2,169 +2,118 @@
 
 declare(strict_types=1);
 
-namespace App\Http\Controllers\Api\V1;
+namespace App\Http\Controllers;
 
-use App\Domain\Billing\Services\MatterBillingSummary;
-use App\Enums\EstimateStatus;
-use App\Http\Api\ApiResponse;
-use App\Http\Api\InvalidStateException;
-use App\Http\Api\ListQuery;
-use App\Http\Api\ListSpec;
-use App\Http\Api\Visible;
-use App\Http\Controllers\Controller;
-use App\Http\Requests\Api\SaveMatterRequest;
-use App\Http\Resources\Api\MatterResource;
+use App\Enums\CourtLevel;
+use App\Http\Requests\MatterRequest;
 use App\Models\Bill;
+use App\Models\Client;
 use App\Models\Matter;
-use App\Models\User;
-use App\Support\OrderCalendar;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Inertia\Inertia;
+use Inertia\Response;
 
-/** Matters follow the ownership scope: an associate sees only their own (404 on others). */
 final class MatterController extends Controller
 {
-    public function __construct(private readonly MatterBillingSummary $summary) {}
-
-    /** GET /matters */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request): Response
     {
-        /** @var User $user */
-        $user = $request->user();
+        Gate::authorize('viewAny', Matter::class);
 
-        $query = Visible::scopedList(Matter::class, $request, $user)->with($this->with($request))->withExists([
-            'estimates as election_estimate_exists' => $this->electionEstimates(...),
-            'bills as election_bill_exists' => fn (Builder $q) => $q->whereIn('status', Bill::ELECTION_STATUSES)->where('basis', 'schedule5_hourly'),
+        $search = trim((string) $request->query('q', ''));
+
+        return Inertia::render('matters/index', [
+            'matters' => Matter::query()
+                ->with('client:id,full_name')
+                ->when($search !== '', fn ($q) => $q->whereRaw('LOWER(title) LIKE ?', ['%'.mb_strtolower($search).'%']))
+                ->orderByDesc('created_at')
+                ->paginate(25)
+                ->withQueryString()
+                ->through(fn (Matter $m) => [
+                    'id' => $m->id, 'title' => $m->title, 'reference' => $m->reference, 'court_level' => $m->court_level->value,
+                    'court_level_label' => $m->court_level->label(), 'status' => $m->status, 'client' => $m->client->full_name,
+                    'value_cents' => $m->value_cents,
+                ]),
+            'filters' => ['q' => $search],
         ]);
+    }
 
-        // `filter[responsible_advocate_id]` carries a user's public id.
-        $filter = $request->query('filter');
-        $advocate = is_array($filter) && is_string($filter['responsible_advocate_id'] ?? null) ? $filter['responsible_advocate_id'] : null;
-        if ($advocate !== null && $advocate !== '') {
-            $ids = array_map(fn (string $p) => Visible::memberIdFor($p), array_filter(explode(',', $advocate)));
-            $query->whereIn('matters.responsible_advocate_id', array_filter($ids) ?: [0]);
-        }
+    public function create(): Response
+    {
+        Gate::authorize('create', Matter::class);
 
-        $spec = new ListSpec(
-            sortable: ['opened_on' => 'matters.opened_on', 'created_at' => 'matters.created_at', 'updated_at' => 'matters.updated_at', 'title' => 'matters.title', 'file_reference' => 'matters.reference'],
-            defaultSort: '-opened_on',
-            searchable: ['matters.title', 'matters.reference', 'matters.cause_number'],
-            filters: [
-                'status' => 'matters.status',
-                'forum' => 'matters.forum',
-                'matter_type' => 'matters.matter_type',
-                'client_id' => 'matters.client_id',
+        return Inertia::render('matters/create', [
+            'clients' => Client::query()->orderBy('full_name')->get(['id', 'full_name']),
+            'courtLevels' => self::courtLevels(),
+        ]);
+    }
+
+    public function store(MatterRequest $request): RedirectResponse
+    {
+        Gate::authorize('create', Matter::class);
+
+        $matter = Matter::create($request->matterAttributes());
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => __('Matter opened.')]);
+
+        return to_route('matters.show', $matter);
+    }
+
+    public function show(Matter $matter): Response
+    {
+        Gate::authorize('view', $matter);
+
+        $matter->load(['client']);
+
+        return Inertia::render('matters/show', [
+            'matter' => [
+                'id' => $matter->id, 'title' => $matter->title, 'reference' => $matter->reference,
+                'court_level' => $matter->court_level->value, 'court_level_label' => $matter->court_level->label(),
+                'schedule' => $matter->court_level->schedule(), 'cause_number' => $matter->cause_number,
+                'description' => $matter->description, 'value_cents' => $matter->value_cents, 'status' => $matter->status,
+                'opened_on' => $matter->opened_on?->toDateString(),
+                'client' => $matter->client->only(['id', 'full_name', 'kra_pin', 'is_withholding_agent', 'is_vat_exempt']),
             ],
-            // ...and the owning client's name or number.
-            extraSearch: fn (Builder $q, string $like) => $q->whereIn('matters.client_id', function ($sub) use ($like): void {
-                $sub->from('clients')->select('id')->whereNull('deleted_at')
-                    ->where(fn ($c) => $c->whereRaw("LOWER(full_name) LIKE ? ESCAPE '\\'", [$like])->orWhereRaw("LOWER(client_number) LIKE ? ESCAPE '\\'", [$like]));
-            }),
-        );
-
-        return ApiResponse::paginated(ListQuery::paginate($query, $request, $spec), MatterResource::class);
+            'bills' => $matter->bills()->latest()->get()->map(fn (Bill $b) => [
+                'id' => $b->id, 'number' => $b->number, 'status' => $b->status->value, 'version' => $b->version,
+                'total_cents' => $b->total_cents, 'issued_on' => $b->issued_on?->toDateString(),
+            ]),
+            'courtLevels' => self::courtLevels(),
+            'can' => ['update' => Gate::allows('update', $matter)],
+        ]);
     }
 
-    /** POST /matters */
-    public function store(SaveMatterRequest $request): JsonResponse
+    public function edit(Matter $matter): Response
     {
-        $columns = $request->columns();
-        $columns = $this->completion($columns, null);
+        Gate::authorize('update', $matter);
 
-        $matter = Matter::create($columns);
-
-        return ApiResponse::item(new MatterResource($matter->refresh()->load($this->with($request))), 201);
+        return Inertia::render('matters/edit', [
+            'matter' => [
+                ...$matter->only(['id', 'client_id', 'title', 'reference', 'cause_number', 'description', 'status']),
+                'court_level' => $matter->court_level->value,
+                'value' => $matter->value_cents === null ? null : $matter->value_cents / 100,
+                'opened_on' => $matter->opened_on?->toDateString(),
+            ],
+            'clients' => Client::query()->orderBy('full_name')->get(['id', 'full_name']),
+            'courtLevels' => self::courtLevels(),
+        ]);
     }
 
-    /** GET /matters/{matter} */
-    public function show(Request $request, string $matter): JsonResponse
+    public function update(MatterRequest $request, Matter $matter): RedirectResponse
     {
-        /** @var User $user */
-        $user = $request->user();
+        Gate::authorize('update', $matter);
 
-        return ApiResponse::item(new MatterResource(Visible::find(Matter::class, $matter, $user, $this->with($request))));
+        $matter->update($request->matterAttributes());
+
+        Inertia::flash('toast', ['type' => 'success', 'message' => __('Matter updated.')]);
+
+        return to_route('matters.show', $matter);
     }
 
-    /** PATCH|PUT /matters/{matter} */
-    public function update(SaveMatterRequest $request, string $matter): JsonResponse
+    /** @return list<array{value:string, label:string, schedule:int|null}> */
+    public static function courtLevels(): array
     {
-        $record = $request->matter() ?? abort(404, 'Not found.');
-
-        $record->update($this->completion($request->columns(), $record));
-
-        return ApiResponse::item(new MatterResource($record->refresh()->load($this->with($request))));
-    }
-
-    /** DELETE /matters/{matter}: a matter with bills, estimates or an engagement letter is kept (409). */
-    public function destroy(Request $request, string $matter): JsonResponse
-    {
-        /** @var User $user */
-        $user = $request->user();
-        $record = Visible::find(Matter::class, $matter, $user);
-
-        if ($record->bills()->exists()) {
-            throw new InvalidStateException('This matter has bills and cannot be deleted.', 'has_bills');
-        }
-
-        if ($record->estimates()->exists()) {
-            throw new InvalidStateException('This matter has estimates and cannot be deleted.', 'has_estimates');
-        }
-
-        if ($record->engagementLetters()->exists()) {
-            throw new InvalidStateException('This matter has an engagement letter and cannot be deleted.', 'has_engagement_letters');
-        }
-
-        $record->delete();
-
-        return ApiResponse::noContent();
-    }
-
-    /** GET /matters/{matter}/billing-summary */
-    public function billingSummary(Request $request, string $matter): JsonResponse
-    {
-        /** @var User $user */
-        $user = $request->user();
-
-        return response()->json(['data' => $this->summary->for(Visible::find(Matter::class, $matter, $user))]);
-    }
-
-    /**
-     * Completing a matter without saying when means today (Nairobi).
-     *
-     * @param  array<string, mixed>  $columns
-     * @return array<string, mixed>
-     */
-    private function completion(array $columns, ?Matter $current): array
-    {
-        $completing = ($columns['status'] ?? null) === 'completed' && ($current === null || $current->status !== 'completed');
-
-        if ($completing && ! array_key_exists('completed_on', $columns) && $current?->completed_on === null) {
-            $columns['completed_on'] = OrderCalendar::make()->todayString();
-        }
-
-        return $columns;
-    }
-
-    /**
-     * Relations to eager-load. `include=client` embeds the client; the
-     * responsible advocate's public id is always needed.
-     *
-     * @return list<string>
-     */
-    private function with(Request $request): array
-    {
-        $include = $request->query('include');
-        $includes = is_array($include) ? $include : explode(',', (string) $include);
-
-        $relations = ['responsibleAdvocate', 'engagementLetters:id,matter_id,status'];
-
-        return in_array('client', array_map('trim', $includes), true) ? ['client', ...$relations] : $relations;
-    }
-
-    /** Estimates that make the Rule 22 election necessary (see Matter::schedule5ElectionRequired). */
-    private function electionEstimates(Builder $query): void
-    {
-        $query->whereIn('status', array_map(fn (EstimateStatus $s) => $s->value, Matter::ELECTION_ESTIMATE_STATUSES))->where('basis', 'schedule5_hourly');
+        return array_map(fn (CourtLevel $c) => ['value' => $c->value, 'label' => $c->label(), 'schedule' => $c->schedule()], CourtLevel::cases());
     }
 }
