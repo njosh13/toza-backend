@@ -3,7 +3,6 @@ import {
     BookOpenCheck,
     Briefcase,
     Calculator,
-    FileText,
     LayoutGrid,
     Scale,
     Users,
@@ -23,7 +22,6 @@ import {
 } from '@/components/ui/sidebar';
 import { dashboard } from '@/routes';
 import { index as aroIndex } from '@/routes/admin/aro';
-import { index as billsIndex } from '@/routes/bills';
 import { index as calculatorIndex } from '@/routes/calculator';
 import { index as clientsIndex } from '@/routes/clients';
 import { index as mattersIndex } from '@/routes/matters';
@@ -34,7 +32,6 @@ const mainNavItems: NavItem[] = [
     { title: 'Fee calculator', href: calculatorIndex(), icon: Calculator },
     { title: 'Clients', href: clientsIndex(), icon: Users },
     { title: 'Matters', href: mattersIndex(), icon: Briefcase },
-    { title: 'Bills', href: billsIndex(), icon: FileText },
 ];
 
 const adminNavItems: NavItem[] = [
