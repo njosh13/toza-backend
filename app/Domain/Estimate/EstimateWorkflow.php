@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Estimate;
 
-use App\Auth\Action;
-use App\Domain\Calculation\CalculationException;
-use App\Domain\Calculation\ContractCalculator;
+use App\Domain\Calculation\FloorOverride;
+use App\Domain\Calculation\SavedCalculation;
 use App\Domain\Numbering\DocumentKind;
 use App\Domain\Numbering\DocumentNumberer;
 use App\Enums\EstimateStatus;
@@ -38,7 +37,7 @@ final class EstimateWorkflow
     /** Default validity (open question Q21). */
     public const VALID_DAYS = 30;
 
-    public function __construct(private readonly ContractCalculator $calculator, private readonly DocumentNumberer $numbers) {}
+    public function __construct(private readonly SavedCalculation $saved, private readonly DocumentNumberer $numbers) {}
 
     public function create(EstimateDraft $draft, User $author, Firm $firm): Estimate
     {
@@ -194,17 +193,7 @@ final class EstimateWorkflow
     /** @return array<string, mixed> the engine's answer; 422 when it is incomplete or malformed */
     private function price(EstimateDraft $draft, Firm $firm): array
     {
-        try {
-            $answer = $this->calculator->calculate($draft->input, $firm);
-        } catch (CalculationException $e) {
-            throw ValidationException::withMessages([$e->field => [$e->getMessage()]]);
-        }
-
-        if (! $answer['complete']) {
-            throw ValidationException::withMessages(['inputs' => ['The calculation is incomplete. Still needed: '.implode(', ', $answer['missing_inputs']).'.']]);
-        }
-
-        return $answer;
+        return $this->saved->price($draft->input, $firm);
     }
 
     /**
@@ -231,7 +220,7 @@ final class EstimateWorkflow
             'add_ons' => $in->addOns,
             'hourly' => $hourly,
             'negotiated_fee_cents' => $in->negotiatedFee,
-            'litigation' => $litigation ? $this->litigation($in->litigation ?? []) : null,
+            'litigation' => $litigation ? $this->saved->litigation($in->litigation ?? []) : null,
             'flow' => $in->flow,
             'result_snapshot' => $snapshot,
             'total_cents' => $snapshot['total'],
@@ -243,67 +232,13 @@ final class EstimateWorkflow
     }
 
     /**
-     * Litigation as the contract returns it: every omitted field takes its default (api-contract section 11.1).
-     *
-     * @param  array<string, mixed>  $in
-     * @return array<string, mixed>
-     */
-    private function litigation(array $in): array
-    {
-        $order = $in['higher_scale_order'] ?? null;
-        $certificates = [];
-
-        foreach (['multiple_advocates', 'senior_counsel'] as $key) {
-            if (is_array($in['certificates'][$key] ?? null) && isset($in['certificates'][$key]['reference'])) {
-                $certificates[$key] = ['reference' => (string) $in['certificates'][$key]['reference']];
-            }
-        }
-
-        return [
-            'scale' => $in['scale'] ?? 'lower',
-            'higher_scale_order' => is_array($order) && isset($order['reference']) ? ['reference' => (string) $order['reference'], 'date' => $order['date'] ?? null] : null,
-            'restrict_to_subordinate_scale' => (bool) ($in['restrict_to_subordinate_scale'] ?? false),
-            'getting_up_fee' => (bool) ($in['getting_up_fee'] ?? true),
-            'costs_basis' => $in['costs_basis'] ?? 'advocate_and_client',
-            'items' => array_values(array_map(fn (array $item) => [
-                'kind' => (string) $item['kind'],
-                'description' => isset($item['description']) ? (string) $item['description'] : null,
-                'quantity' => (int) $item['quantity'],
-                'amount' => isset($item['amount']) ? (int) $item['amount'] : null,
-            ], array_filter((array) ($in['items'] ?? []), 'is_array'))),
-            'certificates' => $certificates,
-            'payment_into_court' => isset($in['payment_into_court']['amount']) ? ['amount' => (int) $in['payment_into_court']['amount']] : null,
-        ];
-    }
-
-    /**
      * What sending does about `block` warnings in the saved answer.
      *
      * @return array<string, string> floor_override_reason and floor_overridden_by_name, or nothing to store
      */
     private function override(Estimate $estimate, User $user, ?string $reason): array
     {
-        $blocks = array_values(array_filter($estimate->result_snapshot['warnings'] ?? [], fn (array $w) => $w['severity'] === 'block'));
-
-        if ($blocks === []) {
-            return [];
-        }
-
-        $notFloor = array_values(array_filter($blocks, fn (array $w) => $w['code'] !== 'below_minimum'));
-
-        if ($notFloor !== []) {
-            throw ValidationException::withMessages(['estimate' => [$notFloor[0]['message']]]);
-        }
-
-        if (! $user->can(Action::FloorOverride->value)) {
-            throw ValidationException::withMessages(['estimate' => ['This estimate is below the scale minimum. A partner can override this with a reason.']]);
-        }
-
-        if ($reason === null || mb_strlen(trim($reason)) < 3) {
-            throw ValidationException::withMessages(['override_reason' => ['Give a reason (at least 3 characters) to send an estimate below the scale minimum.']]);
-        }
-
-        return ['floor_override_reason' => trim($reason), 'floor_overridden_by_name' => $user->name];
+        return FloorOverride::resolve($estimate->result_snapshot, $user, $reason, 'estimate', 'send an estimate');
     }
 
     private function client(?string $id): ?Client
