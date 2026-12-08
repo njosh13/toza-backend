@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Database\Seeders;
 
-use App\Domain\Aro\Models\AroItem;
 use App\Domain\Aro\Models\AroVersion;
-use App\Domain\Billing\Models\FeeAgreement;
-use App\Domain\Billing\Models\MatterClassification;
-use App\Domain\Billing\Services\ChargeableItemWriter;
+use App\Domain\Billing\BillDraft;
+use App\Domain\Billing\BillWorkflow;
+use App\Domain\Billing\PaymentWorkflow;
 use App\Domain\Calculation\CalculationInput;
 use App\Domain\Estimate\EngagementLetterWorkflow;
 use App\Domain\Estimate\EstimateDraft;
@@ -17,18 +16,26 @@ use App\Enums\CourtLevel;
 use App\Enums\FirmRole;
 use App\Enums\Forum;
 use App\Enums\MatterType;
+use App\Enums\PaymentMethod;
+use App\Models\Bill;
 use App\Models\Client;
 use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
+use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Carbon;
 
 /**
- * A firm, two users (reviewer + publisher for the two-person gate), clients
- * and matters with priced work — enough to walk the whole billing flow.
- * Local development only; the published ARO version is force-published.
+ * Two firms. Kimondo & Co.: an admin, two partners, two associates and an accounts clerk, with six clients
+ * (individual, corporate, withholding agent, VAT-exempt, government) and thirteen matters covering all twelve
+ * matter types and all three statuses, some with priced work. Responsibility is spread so the ownership scope
+ * has something to hide: Amina and Zawadi own three each, the partners and nobody own the rest. The firm
+ * profile carries placeholder wording and non-default settings. Mutua & Partners: one partner, one client and
+ * different settings. Local development only; the published ARO version is force-published.
  */
 final class DemoSeeder extends Seeder
 {
@@ -93,30 +100,13 @@ final class DemoSeeder extends Seeder
         $county = Client::create(['full_name' => 'County Government of Kajiado', 'client_number' => 'CL-0005', 'client_type' => 'government', 'kra_pin' => 'P051999888K', 'email' => 'legal@kajiado.go.ke', 'is_vat_exempt' => true, 'vat_exemption_reference' => 'KRA/EXM/2026/031']);
         $kamau = Client::create(['full_name' => 'Joseph Kamau (Estate)', 'client_number' => 'CL-0006', 'client_type' => 'individual', 'id_number' => '8765432', 'phone' => '+254 733 555 666']);
 
-        $writer = app(ChargeableItemWriter::class);
-
-        $sale = Matter::create(['client_id' => $wanjiku->id, 'title' => 'Purchase of LR No. 209/1234, Kileleshwa', 'responsible_advocate_id' => $amina->id, 'reference' => 'CONV/2026/014', 'court_level' => CourtLevel::None, 'value_cents' => 10_000_000_00, 'opened_on' => now()->subDays(20)->toDateString()]);
-        MatterClassification::factory()->head('S1.SALE', 10_000_000_00)->create(['matter_id' => $sale->id, 'firm_id' => $firm->id, 'basis_limb' => 'deed_price']);
-        $writer->store($sale, ['kind' => 'fee', 'aro_item_id' => aroItem('S1.SALE'), 'description' => 'Instructions, investigation of title, preparation of transfer, completion and registration', 'occurred_on' => now()->subDays(10)->toDateString(), 'entered_cents' => 175_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($sale, ['kind' => 'disbursement', 'description' => 'Stamp duty (4%)', 'occurred_on' => now()->subDays(8)->toDateString(), 'entered_cents' => 400_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($sale, ['kind' => 'disbursement', 'description' => 'Registration fees and searches', 'occurred_on' => now()->subDays(6)->toDateString(), 'entered_cents' => 5_500_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($sale, ['kind' => 'recharge', 'description' => 'Photocopying and courier', 'occurred_on' => now()->subDays(5)->toDateString(), 'entered_cents' => 2_400_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-
-        $suit = Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $zawadi->id, 'title' => 'Acme Holdings Ltd v. Bora Traders — recovery of KES 5,000,000', 'reference' => 'LIT/2026/007', 'court_level' => CourtLevel::HighCourt, 'cause_number' => 'HCCC E123 of 2026', 'value_cents' => 5_000_000_00, 'opened_on' => now()->subDays(60)->toDateString()]);
-        MatterClassification::factory()->head('S6.INSTR.DEFENDED', 5_000_000_00)->create(['matter_id' => $suit->id, 'firm_id' => $firm->id, 'basis_limb' => 'sum_sued', 'posture' => 'full_trial']);
-        $writer->store($suit, ['kind' => 'fee', 'aro_item_id' => aroItem('S6.INSTR.DEFENDED'), 'description' => 'Instructions to sue — defended', 'occurred_on' => now()->subDays(50)->toDateString(), 'entered_cents' => 300_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($suit, ['kind' => 'fee', 'aro_item_id' => aroItem('S6.GETTING_UP'), 'description' => 'Getting up and preparing for trial', 'occurred_on' => now()->subDays(20)->toDateString(), 'entered_cents' => 150_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($suit, ['kind' => 'fee', 'aro_item_id' => aroItem('S6.DRAWING.PLEADING'), 'description' => 'Drawing plaint (7 folios)', 'occurred_on' => now()->subDays(48)->toDateString(), 'quantity' => 7, 'unit' => 'folio', 'entered_cents' => 2_325_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($suit, ['kind' => 'fee', 'aro_item_id' => aroItem('S6.ATTEND.COURT.DAY.LOWER'), 'description' => 'Attending court — hearing, whole day', 'occurred_on' => now()->subDays(12)->toDateString(), 'entered_cents' => 15_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-        $writer->store($suit, ['kind' => 'disbursement', 'description' => 'Court filing fees', 'occurred_on' => now()->subDays(47)->toDateString(), 'entered_cents' => 20_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
-
-        $advice = Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $peter->id, 'title' => 'Opinion on lease renewal — Ngong Road premises', 'reference' => 'GEN/2026/031', 'court_level' => CourtLevel::None, 'opened_on' => now()->subDays(5)->toDateString()]);
-        MatterClassification::factory()->create(['matter_id' => $advice->id, 'firm_id' => $firm->id]);
-        FeeAgreement::factory()->hourly(12_000_00)->create(['matter_id' => $advice->id, 'firm_id' => $firm->id, 'client_id' => $acme->id]);
-        $writer->store($advice, ['kind' => 'time', 'aro_item_id' => aroItem('S5.HOURLY'), 'description' => 'Research and drafting of opinion', 'occurred_on' => now()->subDays(2)->toDateString(), 'quantity' => 3.5, 'unit' => 'hour', 'entered_cents' => 42_000_00, 'modifier_codes' => [], 'modifier_amounts' => []], $wanjiru);
+        Matter::create(['client_id' => $wanjiku->id, 'responsible_advocate_id' => $amina->id, 'title' => 'Purchase of LR No. 209/1234, Kileleshwa', 'reference' => 'CONV/2026/014', 'court_level' => CourtLevel::None, 'value_cents' => 10_000_000_00, 'opened_on' => now()->subDays(20)->toDateString()]);
+        Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $zawadi->id, 'title' => 'Acme Holdings Ltd v. Bora Traders — recovery of KES 5,000,000', 'reference' => 'LIT/2026/007', 'court_level' => CourtLevel::HighCourt, 'cause_number' => 'HCCC E123 of 2026', 'value_cents' => 5_000_000_00, 'opened_on' => now()->subDays(60)->toDateString()]);
+        Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $peter->id, 'title' => 'Opinion on lease renewal — Ngong Road premises', 'reference' => 'GEN/2026/031', 'court_level' => CourtLevel::None, 'opened_on' => now()->subDays(5)->toDateString()]);
 
         $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
         $this->estimatesAndLetters($firm->refresh(), compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina'));
+        $this->billsAndPayments($firm, compact('wanjiru', 'peter', 'amina', 'zawadi'));
     }
 
     /**
@@ -199,30 +189,105 @@ final class DemoSeeder extends Seeder
     }
 
     /**
-     * A second, unrelated firm with one partner and one client: proves tenant
-     * isolation (nobody in Kimondo & Co. can see, list or edit any of it).
+     * A bill in every lifecycle and settlement state, made through the same workflows the API uses, with the clock
+     * set back to the day each step happened so issue dates, deemed-agreement dates and receipts read naturally.
+     * (No taxed bill: only a taxation decision, Phase 8, can make one.)
+     *
+     * @param  array<string, User>  $u
      */
-    private function secondFirm(): void
+    private function billsAndPayments(Firm $firm, array $u): void
     {
-        $partner = $this->user('mutua@example.com', 'Lucy Mutua', isAdvocate: true);
+        $bills = app(BillWorkflow::class);
+        $payments = app(PaymentWorkflow::class);
+        $day = fn (int $ago): string => now()->subDays($ago)->toDateString();
+        $matter = fn (string $reference): Matter => Matter::query()->where('reference', $reference)->firstOrFail();
 
-        $firm = Firm::query()->firstOrCreate(
-            ['name' => 'Mutua & Partners'],
-            ['kra_pin' => 'P052345678Y', 'lsk_firm_number' => 'LSK/F/5678', 'address' => 'Kimathi Street, Nairobi', 'email' => 'office@mutua.co.ke', 'vat_registered' => true, 'bill_number_prefix' => 'MP'],
-        );
-        $firm->users()->syncWithoutDetaching([$partner->id => ['role' => FirmRole::Partner->value]]);
-        $partner->forceFill(['current_firm_id' => $firm->id])->save();
+        // Runs $step as though it were $ago days ago, so dates and numbers are stamped then.
+        $at = function (int $ago, Closure $step) {
+            $then = now()->subDays($ago);
+            Carbon::setTestNow($then);
+            CarbonImmutable::setTestNow($then);
 
-        $this->firmSettings($firm, wording: false, defaults: ['require_second_reviewer' => true, 'floor_protection_mode' => 'block', 'reminder_lead_days' => [14, 7, 2]]);
+            try {
+                return $step();
+            } finally {
+                Carbon::setTestNow();
+                CarbonImmutable::setTestNow();
+            }
+        };
 
-        $current = app(CurrentFirm::class);
-        $current->set($firm);
+        $make = function (User $author, Matter $matter, MatterType $type, array $inputs, array $extra = [], array $disbursements = [], ?string $notes = null) use ($bills, $firm): Bill {
+            $input = new CalculationInput(
+                matterType: $type,
+                matterDate: now()->toDateString(),
+                basis: $extra['basis'] ?? $type->defaultBasis(),
+                inputs: $inputs,
+                hourly: $extra['hourly'] ?? null,
+                clientId: $matter->client_id,
+                taxFlags: ['is_vat_exempt' => false, 'is_withholding_agent' => false],
+                disbursements: $disbursements,
+            );
 
-        if (! Client::query()->exists()) {
-            Client::create(['full_name' => 'Mwangi Traders Ltd', 'client_number' => 'CL-0001', 'client_type' => 'company', 'kra_pin' => 'P000333444Z', 'email' => 'info@mwangitraders.co.ke']);
-        }
+            return $bills->create(new BillDraft($input, $matter->client_id, $matter->id, null, $notes), $author, $firm);
+        };
 
-        $current->forget();
+        // Reviewed by a partner, then issued and delivered `$delivered` days ago (issued the same day).
+        $issue = function (Bill $bill, User $partner, int $delivered) use ($bills, $at): Bill {
+            return $at($delivered, function () use ($bills, $bill, $partner): Bill {
+                $bills->review($bill, $partner, null);
+
+                return $bills->issue($bill, $partner, now()->toDateString());
+            });
+        };
+
+        $pay = fn (Bill $bill, int $percent, int $ago, PaymentMethod $method, string $reference) => $at($ago, fn () => $payments->record($bill->refresh(), $u['wanjiru'], intdiv($bill->total_cents * $percent, 100), now()->toDateString(), $method, $reference));
+
+        // Agreed (deemed), part-paid with a mistaken payment voided, interest claimed: the sale.
+        $sale = $make($u['amina'], $matter('CONV/2026/014'), MatterType::Conveyance, ['consideration' => 10_000_000_00], disbursements: [['description' => 'Stamp duty (4%)', 'amount' => 400_000_00], ['description' => 'Registration fees and searches', 'amount' => 5_500_00]], notes: 'Purchase of LR No. 209/1234.');
+        $issue($sale, $u['peter'], 50);
+        $pay($sale, 30, 35, PaymentMethod::Mpesa, 'SJK4X9T2LP');
+        $mistake = $pay($sale, 10, 20, PaymentMethod::Bank, 'DUPLICATE-TRANSFER');
+        $payments->void($mistake, $u['peter'], 'Entered twice: the transfer was already recorded.');
+        $pay($sale, 20, 12, PaymentMethod::Bank, 'EFT/20261105/884');
+
+        // Disputed, taxation applied for: the High Court suit.
+        $suit = $make($u['zawadi'], $matter('LIT/2026/007'), MatterType::HighCourtLitigation, ['sum_claimed' => 5_000_000_00], disbursements: [['description' => 'Court filing fees', 'amount' => 20_000_00]]);
+        $issue($suit, $u['wanjiru'], 70);
+        $at(40, fn () => $bills->dispute($suit->refresh(), now()->toDateString(), 'The client says the instruction fee was agreed at a lower figure.', now()->toDateString()));
+
+        // Issued 10 days ago, unpaid, still inside the one month of Rule 6: the lease.
+        $lease = $make($u['peter'], $matter('LEASE/2026/009'), MatterType::Lease, ['annual_rent' => 4_800_000_00]);
+        $issue($lease, $u['peter'], 10);
+
+        // Agreed expressly and paid in full: the incorporation.
+        $corp = $make($u['amina'], $matter('CORP/2026/004'), MatterType::CompanyFormation, ['nominal_capital' => 1_000_000_00], disbursements: [['description' => 'Name search and reservation', 'amount' => 1_000_00]]);
+        $issue($corp, $u['wanjiru'], 35);
+        $at(30, fn () => $bills->agree($corp->refresh(), now()->toDateString()));
+        $pay($corp, 100, 25, PaymentMethod::Mpesa, 'SJN7R2M9QA');
+
+        // Deemed agreed, part-paid, then the balance written off: the rent reference.
+        $tribunal = $make($u['peter'], $matter('TRIB/2026/002'), MatterType::LandlordTenantTribunal, ['amount_in_dispute' => 360_000_00]);
+        $issue($tribunal, $u['peter'], 100);
+        $pay($tribunal, 60, 60, PaymentMethod::Bank, 'RTGS/0919/221');
+        $at(40, fn () => $payments->writeOff($tribunal->refresh(), $u['peter'], $tribunal->refresh()->balanceDue() ?? 0, 'The client is in hardship and the partner agreed to forgo the balance.', null));
+
+        // Revised: v1 (superseded) and v2 (issued, unpaid), with a draft revision v3 open.
+        $distress = $make($u['peter'], $matter('LIT/2026/011'), MatterType::SubordinateCourtLitigation, ['sum_claimed' => 850_000_00]);
+        $issue($distress, $u['peter'], 45);
+        $v2 = $at(12, fn () => $bills->revise($distress->refresh(), $u['peter'], 'Attendance on the second mention was missing.'));
+        $issue($v2, $u['peter'], 5);
+        $bills->revise($v2->refresh(), $u['peter'], 'Court fees to be added as a disbursement.');
+
+        // Reviewed, waiting to be issued: the trade mark.
+        $mark = $make($u['zawadi'], $matter('TM/2026/012'), MatterType::TradeMark, ['classes' => 2]);
+        $bills->review($mark, $u['wanjiru'], null);
+
+        // A draft: Schedule 5 hourly on a Schedule 5 matter.
+        $make($u['peter'], $matter('GEN/2026/031'), MatterType::GeneralBusiness, [], ['hourly' => ['hours' => 3.5, 'rate' => 12_000_00]]);
+
+        // Rule 6 and Rule 7: the daily job, then a claim for interest on the sale.
+        $bills->deemAgreedDue();
+        $bills->claimInterest($sale->refresh(), $day(5));
     }
 
     /**
@@ -292,9 +357,31 @@ final class DemoSeeder extends Seeder
 
         $firm->forceFill($attributes)->save();
     }
-}
 
-function aroItem(string $code): string
-{
-    return (string) AroItem::query()->where('aro_version_id', AroVersion::current()?->id)->where('code', $code)->value('id');
+    /**
+     * A second, unrelated firm with one partner and one client: proves tenant
+     * isolation (nobody in Kimondo & Co. can see, list or edit any of it).
+     */
+    private function secondFirm(): void
+    {
+        $partner = $this->user('mutua@example.com', 'Lucy Mutua', isAdvocate: true);
+
+        $firm = Firm::query()->firstOrCreate(
+            ['name' => 'Mutua & Partners'],
+            ['kra_pin' => 'P052345678Y', 'lsk_firm_number' => 'LSK/F/5678', 'address' => 'Kimathi Street, Nairobi', 'email' => 'office@mutua.co.ke', 'vat_registered' => true, 'bill_number_prefix' => 'MP'],
+        );
+        $firm->users()->syncWithoutDetaching([$partner->id => ['role' => FirmRole::Partner->value]]);
+        $partner->forceFill(['current_firm_id' => $firm->id])->save();
+
+        $this->firmSettings($firm, wording: false, defaults: ['require_second_reviewer' => true, 'floor_protection_mode' => 'block', 'reminder_lead_days' => [14, 7, 2]]);
+
+        $current = app(CurrentFirm::class);
+        $current->set($firm);
+
+        if (! Client::query()->exists()) {
+            Client::create(['full_name' => 'Mwangi Traders Ltd', 'client_number' => 'CL-0001', 'client_type' => 'company', 'kra_pin' => 'P000333444Z', 'email' => 'info@mwangitraders.co.ke']);
+        }
+
+        $current->forget();
+    }
 }
