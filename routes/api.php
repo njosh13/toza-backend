@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\BillController;
 use App\Http\Controllers\Api\V1\CalculationController;
 use App\Http\Controllers\Api\V1\ClientController;
 use App\Http\Controllers\Api\V1\EngagementLetterController;
@@ -10,11 +11,22 @@ use App\Http\Controllers\Api\V1\EstimateController;
 use App\Http\Controllers\Api\V1\FirmController;
 use App\Http\Controllers\Api\V1\MatterController;
 use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\PaymentController;
 use App\Http\Controllers\Api\V1\UserController;
 use Illuminate\Support\Facades\Route;
 
+/*
+|--------------------------------------------------------------------------
+| /api/v1: the contract (docs: api contract, revision 3)
+|--------------------------------------------------------------------------
+| Cookie-session SPA auth. bootstrap/app.php gives this group the session and
+| CSRF middleware; the SPA first calls GET /sanctum/csrf-cookie.
+*/
+
 Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth');
 
+// The logo is public and immutable (its file name is a content hash), so the
+// letterhead canvas can load it cross-origin.
 Route::get('/logos/{firm}/{file}', [FirmController::class, 'logoFile']);
 
 Route::middleware(['auth:web', 'active'])->group(function (): void {
@@ -70,4 +82,24 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::delete('/engagement-letters/{letter}', [EngagementLetterController::class, 'destroy']);
     Route::post('/engagement-letters/{letter}/issue', [EngagementLetterController::class, 'issue']);
     Route::post('/engagement-letters/{letter}/sign', [EngagementLetterController::class, 'sign']);
+
+    // `/bills/calculate` is registered above, so the {bill} routes cannot swallow it.
+    Route::get('/bills', [BillController::class, 'index']);
+    Route::post('/bills', [BillController::class, 'store']);
+    Route::get('/bills/{bill}', [BillController::class, 'show']);
+    Route::match(['put', 'patch'], '/bills/{bill}', [BillController::class, 'update']);
+    Route::delete('/bills/{bill}', [BillController::class, 'destroy']);
+    Route::post('/bills/{bill}/review', [BillController::class, 'review']);
+    Route::post('/bills/{bill}/return-to-draft', [BillController::class, 'returnToDraft']);
+    Route::post('/bills/{bill}/issue', [BillController::class, 'issue']);
+    Route::post('/bills/{bill}/agree', [BillController::class, 'agree']);
+    Route::post('/bills/{bill}/dispute', [BillController::class, 'dispute']);
+    Route::post('/bills/{bill}/revise', [BillController::class, 'revise']);
+    Route::get('/bills/{bill}/interest', [BillController::class, 'interest']);
+    Route::post('/bills/{bill}/interest-claim', [BillController::class, 'claimInterest']);
+    Route::post('/bills/{bill}/payments', [PaymentController::class, 'store']);
+    Route::post('/bills/{bill}/write-offs', [PaymentController::class, 'writeOff']);
+
+    Route::get('/payments', [PaymentController::class, 'index']);
+    Route::post('/payments/{payment}/void', [PaymentController::class, 'void']);
 });
