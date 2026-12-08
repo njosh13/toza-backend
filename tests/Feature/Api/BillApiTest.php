@@ -186,3 +186,344 @@ it('lets only a partner review and return to draft', function () {
     $this->postJson("/api/v1/bills/{$id}/return-to-draft")->assertOk()->assertJsonPath('data.status', 'draft')->assertJsonPath('data.reviewed_by_id', null);
     $this->postJson("/api/v1/bills/{$id}/return-to-draft")->assertStatus(409);
 });
+
+it('refuses to review a bill with no fee line (422 on bill)', function () {
+    $bill = Bill::factory()->create(['matter_id' => $this->matter->id, 'result_snapshot' => [...Bill::factory()->make()->result_snapshot, 'lines' => []]]);
+
+    $this->postJson("/api/v1/bills/{$bill->id}/review")->assertUnprocessable()->assertJsonValidationErrors(['bill']);
+});
+
+it('refuses the author as reviewer when a second reviewer is required (422 on bill)', function () {
+    $this->firm->forceFill(['defaults' => ['require_second_reviewer' => true]])->save();
+    app(CurrentFirm::class)->set($this->firm->refresh());
+
+    $mine = ($this->draft)();
+    $this->postJson("/api/v1/bills/{$mine['id']}/review")->assertUnprocessable()->assertJsonValidationErrors(['bill']);
+
+    $this->actingAs($this->amina);
+    $hers = ($this->draft)();
+    $this->actingAs($this->partner);
+    $this->postJson("/api/v1/bills/{$hers['id']}/review")->assertOk();
+});
+
+it('blocks review below the Rule 3 floor in block mode unless a partner gives a reason, and clears it on return to draft', function () {
+    $this->firm->forceFill(['defaults' => ['floor_protection_mode' => 'block']])->save();
+    app(CurrentFirm::class)->set($this->firm->refresh());
+
+    $below = ($this->draft)(['basis' => 'negotiated', 'negotiated_fee' => 1_000_00]);
+    expect(collect($below['result_snapshot']['warnings'])->firstWhere('code', 'below_minimum')['severity'])->toBe('block');
+
+    $this->postJson("/api/v1/bills/{$below['id']}/review")->assertUnprocessable()->assertJsonValidationErrors(['override_reason']);
+    $this->postJson("/api/v1/bills/{$below['id']}/review", ['override_reason' => 'x'])->assertUnprocessable()->assertJsonValidationErrors(['override_reason']);
+    $this->postJson("/api/v1/bills/{$below['id']}/review", ['override_reason' => 'Charity client'])->assertOk()
+        ->assertJsonPath('data.floor_override_reason', 'Charity client')->assertJsonPath('data.floor_overridden_by_name', $this->partner->name);
+
+    $this->postJson("/api/v1/bills/{$below['id']}/return-to-draft")->assertOk()->assertJsonPath('data.floor_override_reason', null)->assertJsonPath('data.floor_overridden_by_name', null);
+});
+
+it('never lets a Schedule 5 bill with no scale be reviewed, even with a reason', function () {
+    $matter = Matter::factory()->create(['firm_id' => $this->firm->id, 'client_id' => $this->client->id, 'matter_type' => MatterType::GeneralBusiness]);
+    $id = $this->postJson('/api/v1/bills', ['matter_id' => $matter->id, 'basis' => 'scale', 'matter_date' => '2026-11-05'])->assertCreated()->json('data.id');
+
+    $this->postJson("/api/v1/bills/{$id}/review", ['override_reason' => 'Please let me'])->assertUnprocessable()->assertJsonValidationErrors(['bill']);
+});
+
+// ---------------------------------------------------------------- issue
+
+it('issues a reviewed bill: number, snapshot, deemed-agreement date; partner only; delivered_on required', function () {
+    $id = ($this->draft)(['disbursements' => [['description' => 'Stamp duty', 'amount' => 1_000_00]]])['id'];
+    $this->actingAs($this->partner);
+
+    $this->postJson("/api/v1/bills/{$id}/issue", ['delivered_on' => billDay()])->assertStatus(409)->assertJsonPath('current_status', 'draft');
+    $this->postJson("/api/v1/bills/{$id}/review")->assertOk();
+
+    $this->actingAs($this->amina);
+    $this->postJson("/api/v1/bills/{$id}/issue", ['delivered_on' => billDay()])->assertForbidden();
+
+    $this->actingAs($this->partner);
+    $this->postJson("/api/v1/bills/{$id}/issue", [])->assertUnprocessable()->assertJsonValidationErrors(['delivered_on']);
+    $this->postJson("/api/v1/bills/{$id}/issue", ['delivered_on' => billDay(1)])->assertUnprocessable()->assertJsonValidationErrors(['delivered_on']);
+
+    $delivered = '2026-01-31';
+    $response = $this->postJson("/api/v1/bills/{$id}/issue", ['delivered_on' => $delivered])->assertOk();
+    assertContract($response, 'billResponse');
+
+    $year = OrderCalendar::make()->today()->format('Y');
+    $response->assertJsonPath('data.status', 'issued')
+        ->assertJsonPath('data.number', "BILL-{$year}-0001")
+        ->assertJsonPath('data.issued_on', billDay())
+        ->assertJsonPath('data.delivered_on', $delivered)
+        ->assertJsonPath('data.deemed_agreed_on', '2026-02-28')
+        ->assertJsonPath('data.issued_by_id', $this->partner->public_id)
+        ->assertJsonPath('data.balance_due', $response->json('data.total'))
+        ->assertJsonPath('data.settlement_state', 'unpaid')
+        ->assertJsonPath('data.allowed_actions', ['agree', 'dispute', 'revise', 'record_payment', 'write_off', 'claim_interest']);
+
+    $snapshot = $response->json('data.issued_snapshot');
+    expect($snapshot['number'])->toBe("BILL-{$year}-0001")
+        ->and($snapshot['client'])->toBe(['name' => 'Acme Holdings', 'address' => 'Westlands', 'kra_pin' => 'P000111222Y', 'is_vat_exempt' => false, 'vat_exemption_reference' => null, 'is_withholding_agent' => false])
+        ->and($snapshot['matter'])->toBe(['title' => 'Sale of the plot', 'file_reference' => 'CONV/1', 'cause_number' => null])
+        ->and($snapshot['disbursements'])->toBe([['description' => 'Stamp duty', 'amount' => 1_000_00]])
+        ->and($snapshot['total'])->toBe($response->json('data.total'))
+        ->and($snapshot['subtotal'])->toBe($response->json('data.subtotal'))
+        ->and($snapshot['lines'])->not->toBeEmpty()
+        ->and($snapshot)->not->toHaveKey('version');
+
+    // Numbers run on per firm and year.
+    expect(($this->issued)()['number'])->toBe("BILL-{$year}-0002");
+});
+
+it('freezes the snapshot: later changes to the client do not touch it', function () {
+    $bill = ($this->issued)();
+    $this->client->forceFill(['full_name' => 'Renamed Ltd'])->save();
+
+    $this->getJson("/api/v1/bills/{$bill['id']}")->assertOk()->assertJsonPath('data.issued_snapshot.client.name', 'Acme Holdings')->assertJsonPath('data.client.name', 'Renamed Ltd');
+});
+
+it('refuses to change or delete an issued bill in the model (the lock)', function () {
+    $bill = Bill::factory()->issued()->create(['matter_id' => $this->matter->id]);
+
+    expect(fn () => $bill->update(['total_cents' => 1]))->toThrow(BillLockedException::class)
+        ->and(fn () => $bill->update(['issued_snapshot' => ['number' => 'X']]))->toThrow(BillLockedException::class)
+        ->and(fn () => $bill->update(['number' => 'BILL-9']))->toThrow(BillLockedException::class)
+        ->and(fn () => $bill->delete())->toThrow(BillLockedException::class);
+
+    // What the lifecycle needs still works.
+    $bill->refresh()->update(['status' => 'agreed', 'agreed_on' => '2026-02-10', 'interest_claimed_on' => '2026-03-15', 'allowed_total_cents' => 100_000_00]);
+    expect($bill->refresh()->status->value)->toBe('agreed')->and($bill->total_cents)->toBe(116_000_00);
+});
+
+// ---------------------------------------------------------------- agree and dispute
+
+it('agrees an issued bill expressly, and refuses an agreement before delivery or in the future', function () {
+    $bill = ($this->issued)([], 10);
+    $this->actingAs($this->accounts);
+    $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay()])->assertForbidden();
+
+    $this->actingAs($this->amina);
+    $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay(1)])->assertUnprocessable()->assertJsonValidationErrors(['agreed_on']);
+    $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay(-11)])->assertUnprocessable()->assertJsonValidationErrors(['agreed_on']);
+
+    $response = $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay(-2)])->assertOk();
+    assertContract($response, 'billResponse');
+    $response->assertJsonPath('data.status', 'agreed')->assertJsonPath('data.agreed_on', billDay(-2))->assertJsonPath('data.agreement_basis', 'express')
+        ->assertJsonPath('data.allowed_actions', ['revise', 'record_payment', 'write_off']);
+
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(), 'reason' => 'Too high'])->assertStatus(409)->assertJsonPath('current_status', 'agreed');
+});
+
+it('disputes an issued bill, then settles it; a disputed bill can start taxation but never be taxed directly', function () {
+    $bill = ($this->issued)([], 10);
+    $this->actingAs($this->amina);
+
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(), 'reason' => 'x'])->assertUnprocessable()->assertJsonValidationErrors(['reason']);
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['reason' => 'Too high'])->assertUnprocessable()->assertJsonValidationErrors(['disputed_on']);
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(-20), 'reason' => 'Too high'])->assertUnprocessable()->assertJsonValidationErrors(['disputed_on']);
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(-3), 'reason' => 'Too high', 'taxation_applied_for_on' => billDay(-20)])->assertUnprocessable()->assertJsonValidationErrors(['taxation_applied_for_on']);
+
+    $response = $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(-3), 'reason' => 'Too high', 'taxation_applied_for_on' => billDay(-1)])->assertOk();
+    assertContract($response, 'billResponse');
+    $response->assertJsonPath('data.status', 'disputed')->assertJsonPath('data.disputed_on', billDay(-3))->assertJsonPath('data.dispute_reason', 'Too high')
+        ->assertJsonPath('data.taxation_applied_for_on', billDay(-1))->assertJsonPath('data.allowed_actions', ['agree', 'tax', 'revise', 'record_payment', 'write_off']);
+
+    $this->postJson("/api/v1/bills/{$bill['id']}/dispute", ['disputed_on' => billDay(), 'reason' => 'Again'])->assertStatus(409);
+    $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay(-4)])->assertUnprocessable()->assertJsonValidationErrors(['agreed_on']);
+    $this->postJson("/api/v1/bills/{$bill['id']}/agree", ['agreed_on' => billDay(-2)])->assertOk()->assertJsonPath('data.status', 'agreed');
+});
+
+it('offers `tax` only on a disputed bill that has no taxation case yet', function () {
+    $bill = Bill::factory()->issued()->create(['matter_id' => $this->matter->id, 'status' => 'disputed', 'disputed_on' => '2026-02-10', 'dispute_reason' => 'x']);
+    expect($bill->allowedActions())->toContain('tax');
+
+    $bill->update(['taxation_id' => (string) Str::uuid()]);
+    expect($bill->refresh()->allowedActions())->not->toContain('tax');
+});
+
+// ---------------------------------------------------------------- revise
+
+it('revises an issued bill: a new draft of the same number, superseding the old one only when issued', function () {
+    $v1 = ($this->issued)([], 20);
+    $this->actingAs($this->amina);
+
+    $this->postJson("/api/v1/bills/{$v1['id']}/revise", [])->assertUnprocessable()->assertJsonValidationErrors(['reason']);
+    $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'x'])->assertUnprocessable()->assertJsonValidationErrors(['reason']);
+
+    $response = $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'Attendance was missing'])->assertCreated();
+    assertContract($response, 'billResponse');
+    $v2 = $response->json('data');
+
+    expect($v2['id'])->not->toBe($v1['id']);
+    $response->assertJsonPath('data.number', $v1['number'])->assertJsonPath('data.version', 2)->assertJsonPath('data.status', 'draft')
+        ->assertJsonPath('data.supersedes_id', $v1['id'])->assertJsonPath('data.revision_reason', 'Attendance was missing')
+        ->assertJsonPath('data.created_by_id', $this->amina->public_id)->assertJsonPath('data.delivered_on', null)->assertJsonPath('data.interest_claimed_on', null)
+        ->assertJsonPath('data.allowed_actions', ['edit', 'delete', 'review']);
+        
+    // Only one open revision at a time; the old version stays as it was until the revision is issued.
+    $this->getJson("/api/v1/bills/{$v1['id']}")->assertJsonPath('data.status', 'issued')->assertJsonPath('data.allowed_actions', ['agree', 'dispute', 'record_payment', 'write_off']);
+    $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'Again'])->assertStatus(409);
+
+    $this->actingAs($this->partner);
+    $this->postJson("/api/v1/bills/{$v2['id']}/review")->assertOk();
+    $this->postJson("/api/v1/bills/{$v2['id']}/issue", ['delivered_on' => billDay()])->assertOk()
+        ->assertJsonPath('data.number', $v1['number'])->assertJsonPath('data.deemed_agreed_on', OrderCalendar::make()->deemedAgreedOn(billDay())->format('Y-m-d'));
+
+    $this->getJson("/api/v1/bills/{$v1['id']}")->assertJsonPath('data.status', 'superseded')->assertJsonPath('data.allowed_actions', []);
+});
+
+it('allows a revision to be deleted, leaving the original as it was', function () {
+    $v1 = ($this->issued)();
+    $v2 = $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'Fix it'])->assertCreated()->json('data');
+
+    $this->deleteJson("/api/v1/bills/{$v2['id']}")->assertNoContent();
+    $this->getJson("/api/v1/bills/{$v1['id']}")->assertJsonPath('data.status', 'issued');
+    $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'Fix it again'])->assertCreated();
+});
+
+it('refuses to issue a revision whose original can no longer be replaced', function () {
+    $v1 = ($this->issued)();
+    $v2 = $this->postJson("/api/v1/bills/{$v1['id']}/revise", ['reason' => 'Fix it'])->assertCreated()->json('data');
+    $this->postJson("/api/v1/bills/{$v2['id']}/review")->assertOk();
+
+    Bill::query()->whereKey($v1['id'])->update(['status' => 'taxed']);
+
+    $this->postJson("/api/v1/bills/{$v2['id']}/issue", ['delivered_on' => billDay()])->assertStatus(409);
+});
+
+// ---------------------------------------------------------------- ownership scope, filters, sort
+
+it('shows an associate only their own bills (404 on others), and a partner everything', function () {
+    $this->actingAs($this->zawadi);
+    $hers = $this->postJson('/api/v1/bills', billBody(['matter_id' => $this->zawadiMatter->id]))->assertCreated()->json('data.id');
+
+    $this->actingAs($this->partner);
+    $mine = ($this->draft)()['id'];
+
+    $this->actingAs($this->amina);
+    $this->getJson("/api/v1/bills/{$hers}")->assertNotFound();
+    foreach (['review', 'issue', 'agree', 'dispute', 'revise', 'return-to-draft'] as $action) {
+        $this->postJson("/api/v1/bills/{$hers}/{$action}")->assertNotFound();
+    }
+    $this->deleteJson("/api/v1/bills/{$hers}")->assertNotFound();
+    $this->patchJson("/api/v1/bills/{$hers}", ['notes' => 'x'])->assertNotFound();
+    $this->getJson("/api/v1/bills/{$hers}/interest")->assertNotFound();
+    expect(collect($this->getJson('/api/v1/bills')->json('data'))->pluck('id')->all())->toBe([$mine]);
+
+    $this->actingAs($this->accounts);
+    expect($this->getJson('/api/v1/bills')->json('meta.total'))->toBe(2);
+
+    $this->getJson("/api/v1/bills?filter[advocate_id]={$this->zawadi->public_id}")->assertOk();
+    expect(collect($this->getJson("/api/v1/bills?filter[advocate_id]={$this->zawadi->public_id}")->json('data'))->pluck('id')->all())->toBe([$hers]);
+});
+
+it('lists bills in the contract shape with filters, search and the default sort', function () {
+    $a = ($this->draft)();
+    $b = ($this->issued)();
+
+    $list = $this->getJson('/api/v1/bills')->assertOk();
+    assertContract($list, 'billListResponse');
+    expect($list->json('meta.total'))->toBe(2)
+        ->and(collect($this->getJson('/api/v1/bills?filter[status]=issued')->json('data'))->pluck('id')->all())->toBe([$b['id']])
+        ->and(collect($this->getJson('/api/v1/bills?filter[status]=draft,issued')->json('data'))->count())->toBe(2)
+        ->and(collect($this->getJson("/api/v1/bills?filter[matter_id]={$this->matter->id}&filter[schedule]=1")->json('data'))->count())->toBe(2)
+        ->and(collect($this->getJson('/api/v1/bills?filter[schedule]=2')->json('data')))->toBeEmpty()
+        ->and(collect($this->getJson('/api/v1/bills?q=Acme')->json('data'))->count())->toBe(2)
+        ->and(collect($this->getJson('/api/v1/bills?q=CONV/1')->json('data'))->count())->toBe(2)
+        ->and(collect($this->getJson('/api/v1/bills?q='.$b['number'])->json('data'))->pluck('id')->all())->toBe([$b['id']])
+        ->and(collect($this->getJson('/api/v1/bills?q=nothing-like-this')->json('data')))->toBeEmpty()
+        ->and($a['id'])->not->toBe($b['id']);
+});
+
+it('filters by date range on issued_on and delivered_on', function () {
+    $old = ($this->issued)([], 40);
+    $new = ($this->issued)([], 2);
+
+    $ids = fn (string $query) => collect($this->getJson("/api/v1/bills?{$query}")->json('data'))->pluck('id')->sort()->values()->all();
+
+    expect($ids('filter[delivered_on][gte]='.billDay(-10)))->toBe([$new['id']])
+        ->and($ids('filter[delivered_on][lte]='.billDay(-10)))->toBe([$old['id']])
+        ->and($ids('filter[delivered_on][gte]='.billDay(-50).'&filter[delivered_on][lte]='.billDay()))->toBe(collect([$old['id'], $new['id']])->sort()->values()->all())
+        ->and($ids('filter[issued_on][gte]='.billDay()))->toBe(collect([$old['id'], $new['id']])->sort()->values()->all())
+        ->and($ids('filter[issued_on][lt]='.billDay()))->toBe([]);
+});
+
+it('filters and sorts by the derived balance_due and settlement_state, and agrees with the model', function () {
+    $mk = fn (array $state, string $number) => Bill::factory()->issued($number)->create(['matter_id' => $this->matter->id, ...$state]);
+
+    $unpaid = $mk([], 'BILL-T-1');
+    $part = $mk([], 'BILL-T-2');
+    $paid = $mk([], 'BILL-T-3');
+    $written = $mk([], 'BILL-T-4');
+    $partWritten = $mk([], 'BILL-T-5');
+    $taxed = $mk(['status' => 'taxed', 'allowed_total_cents' => 50_000_00], 'BILL-T-6');
+    $draft = Bill::factory()->create(['matter_id' => $this->matter->id]);
+
+    $payment = function (Bill $bill, int $amount, int $n = 1, ?string $voided = null) {
+        Payment::create(['bill_id' => $bill->id, 'client_id' => $bill->client_id, 'matter_id' => $bill->matter_id, 'number' => "RCT-T-{$bill->number}-{$n}", 'position' => $n, 'amount_cents' => $amount, 'paid_on' => '2026-02-10', 'method' => 'bank', 'voided_at' => $voided]);
+    };
+    $payment($part, 16_000_00);
+    $payment($paid, 116_000_00);
+    $payment($unpaid, 116_000_00, 1, now()->toDateTimeString());
+    $payment($taxed, 50_000_00);
+    WriteOff::create(['bill_id' => $written->id, 'amount_cents' => 116_000_00, 'reason' => 'Hardship', 'written_off_on' => '2026-02-20']);
+    WriteOff::create(['bill_id' => $partWritten->id, 'amount_cents' => 16_000_00, 'reason' => 'Hardship', 'written_off_on' => '2026-02-20']);
+
+    $rows = collect($this->getJson('/api/v1/bills?per_page=100')->assertOk()->json('data'))->keyBy('id');
+
+    expect($rows[$unpaid->id]['settlement_state'])->toBe('unpaid')->and($rows[$unpaid->id]['balance_due'])->toBe(116_000_00)
+        ->and($rows[$part->id]['settlement_state'])->toBe('part_paid')->and($rows[$part->id]['balance_due'])->toBe(100_000_00)
+        ->and($rows[$paid->id]['settlement_state'])->toBe('paid')->and($rows[$paid->id]['balance_due'])->toBe(0)
+        ->and($rows[$written->id]['settlement_state'])->toBe('written_off')->and($rows[$written->id]['written_off_total'])->toBe(116_000_00)
+        ->and($rows[$partWritten->id]['settlement_state'])->toBe('part_paid')->and($rows[$partWritten->id]['balance_due'])->toBe(100_000_00)
+        ->and($rows[$taxed->id]['settlement_state'])->toBe('paid')->and($rows[$taxed->id]['payable_total'])->toBe(50_000_00)
+        ->and($rows[$draft->id]['settlement_state'])->toBeNull()->and($rows[$draft->id]['balance_due'])->toBeNull();
+
+    // The SQL filter gives the same answer as the model for every state.
+    foreach (['unpaid', 'part_paid', 'paid', 'written_off'] as $state) {
+        $viaSql = collect($this->getJson("/api/v1/bills?filter[settlement_state]={$state}&per_page=100")->json('data'))->pluck('id')->sort()->values()->all();
+        $viaModel = Bill::query()->get()->filter(fn (Bill $b) => $b->settlementState()?->value === $state)->pluck('id')->sort()->values()->all();
+        expect($viaSql)->toBe($viaModel, $state);
+    }
+
+    $ids = fn (string $query) => collect($this->getJson("/api/v1/bills?per_page=100&{$query}")->json('data'))->pluck('id')->all();
+
+    expect($ids('filter[outstanding]=true'))->toEqualCanonicalizing([$unpaid->id, $part->id, $partWritten->id])
+        ->and($ids('filter[balance_due][gt]=0'))->toEqualCanonicalizing([$unpaid->id, $part->id, $partWritten->id])
+        ->and($ids('filter[balance_due][gte]=116000000'))->toBe([])
+        ->and($ids('filter[balance_due]=0'))->toEqualCanonicalizing([$paid->id, $written->id, $taxed->id])
+        ->and($ids('sort=-balance_due&filter[outstanding]=true')[0])->toBe($unpaid->id)
+        ->and($ids('sort=balance_due&filter[outstanding]=true')[2])->toBe($unpaid->id)
+        ->and($ids('sort=settlement_state')[0])->toBe($unpaid->id)
+        ->and(array_slice($ids('sort=-settlement_state'), -2))->toContain($unpaid->id);
+});
+
+it('counts days outstanding from delivery while money is owed', function () {
+    $owed = Bill::factory()->issued('BILL-D-1', billDay(-30))->create(['matter_id' => $this->matter->id]);
+    $settled = Bill::factory()->issued('BILL-D-2', billDay(-30))->create(['matter_id' => $this->matter->id]);
+    WriteOff::create(['bill_id' => $settled->id, 'amount_cents' => 116_000_00, 'reason' => 'Hardship', 'written_off_on' => billDay()]);
+
+    expect($owed->daysOutstanding())->toBe(30)->and($settled->refresh()->daysOutstanding())->toBe(0);
+});
+
+// ---------------------------------------------------------------- Rule 22
+
+it('makes the Schedule 5 election necessary once a bill on a Schedule 5 basis is reviewed or later', function () {
+    $matter = Matter::factory()->create(['firm_id' => $this->firm->id, 'client_id' => $this->client->id, 'matter_type' => MatterType::Conveyance]);
+    $id = $this->postJson('/api/v1/bills', ['matter_id' => $matter->id, 'basis' => 'schedule5_hourly', 'hourly' => ['hours' => 10, 'rate' => 10_000_00], 'matter_date' => '2026-11-05'])->assertCreated()->json('data.id');
+
+    $this->getJson("/api/v1/matters/{$matter->id}")->assertJsonPath('data.schedule5_election_required', false);
+    $this->postJson("/api/v1/bills/{$id}/review")->assertOk();
+    $this->getJson("/api/v1/matters/{$matter->id}")->assertJsonPath('data.schedule5_election_required', true);
+    $this->getJson('/api/v1/matters')->assertJsonFragment(['id' => $matter->id, 'schedule5_election_required' => true]);
+
+    $this->postJson("/api/v1/bills/{$id}/return-to-draft")->assertOk();
+    $this->getJson("/api/v1/matters/{$matter->id}")->assertJsonPath('data.schedule5_election_required', false);
+});
+
+it('keeps a matter with bills (409), and lists its bills in the billing summary', function () {
+    ($this->issued)();
+
+    $this->deleteJson("/api/v1/matters/{$this->matter->id}")->assertStatus(409)->assertJsonPath('current_status', 'has_bills');
+    $summary = $this->getJson("/api/v1/matters/{$this->matter->id}/billing-summary")->assertOk();
+    assertContract($summary, 'billingSummaryResponse');
+    expect($summary->json('data.billed_total'))->toBeGreaterThan(0)->and($summary->json('data.collected_total'))->toBe(0);
+});
