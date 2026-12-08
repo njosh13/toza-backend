@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Auth\Action;
 use App\Models\Firm;
 use App\Models\User;
 use App\Policies\Concerns\ResolvesFirmRole;
-use App\Auth\Action;
 
 final class FirmPolicy
 {

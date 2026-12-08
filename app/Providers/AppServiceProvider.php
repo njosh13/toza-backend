@@ -2,25 +2,25 @@
 
 namespace App\Providers;
 
+use App\Auth\Action;
 use App\Domain\Aro\Models\AroVersion;
 use App\Domain\Billing\Models\Bill;
 use App\Domain\Billing\Models\ChargeableItem;
+use App\Models\User;
 use App\Policies\AroVersionPolicy;
 use App\Policies\BillPolicy;
 use App\Policies\ChargeableItemPolicy;
 use App\Tenancy\CurrentFirm;
 use Carbon\CarbonImmutable;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Validation\Rules\Password;
-use Illuminate\Cache\RateLimiting\Limit;
-use Illuminate\Http\Request; 
-use Illuminate\Support\Facades\RateLimiter; 
 use Illuminate\Support\Str;
-use App\Auth\Action;
-use App\Models\User;
+use Illuminate\Validation\Rules\Password;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -68,7 +68,7 @@ class AppServiceProvider extends ServiceProvider
         );
     }
 
-        /**
+    /**
      * Limiters for the /api/v1 routes: sign-in attempts per email + IP, and
      * the (CPU-heavy) fee calculation per user.
      */
@@ -83,7 +83,7 @@ class AppServiceProvider extends ServiceProvider
         ));
     }
 
-        /**
+    /**
      * One Gate ability per contract action key ('bill.issue', 'team.manage'...),
      * answered from the role matrix for the user's role in the current firm.
      * A user with no role in the current firm holds none of them.

@@ -9,12 +9,12 @@ use App\Domain\Calculation\RuleCatalogue;
 use App\Enums\MatterType;
 
 /**
-     * Read-only reference data for the frontend's forms (api-contract section 4).
-     *
-     * Versions and rules come from the Order data (rules through RuleCatalogue, which pairs
-     * each contract code with its engine modifiers); matter types come from the MatterType enum.
-     * The ADD-ON catalogue below (Rules 19-20) is still the contract's list: which Schedules each
-     * applies to awaits an advocate (open question Q11).
+ * Read-only reference data for the frontend's forms (api-contract section 4).
+ *
+ * Versions and rules come from the Order data (rules through RuleCatalogue, which pairs
+ * each contract code with its engine modifiers); matter types come from the MatterType enum.
+ * The ADD-ON catalogue below (Rules 19-20) is still the contract's list: which Schedules each
+ * applies to awaits an advocate (open question Q11).
  */
 final class OrderReference
 {

@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\Api;
 
-use App\Models\User;
 use App\Enums\FirmRole;
+use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -19,18 +19,18 @@ use Illuminate\Http\Resources\Json\JsonResource;
 final class UserResource extends JsonResource
 {
     /**
- * The session user (login, /auth/me, PATCH /auth/me) also carries the
- * notification badge count; users in lists and team responses do not.
- */
-public static function session(User $user): self
-{
-    $resource = new self($user);
-    $resource->withUnreadCount = true;
+     * The session user (login, /auth/me, PATCH /auth/me) also carries the
+     * notification badge count; users in lists and team responses do not.
+     */
+    public static function session(User $user): self
+    {
+        $resource = new self($user);
+        $resource->withUnreadCount = true;
 
-    return $resource;
-}
+        return $resource;
+    }
 
-private bool $withUnreadCount = false;
+    private bool $withUnreadCount = false;
 
     /** @return array<string, mixed> */
     public function toArray(Request $request): array

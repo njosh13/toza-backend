@@ -7,16 +7,16 @@ use App\Enums\FirmRole;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use Laravel\Fortify\Contracts\PasskeyUser;
 use Laravel\Fortify\PasskeyAuthenticatable;
 use Laravel\Fortify\TwoFactorAuthenticatable;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Str;
 
 /**
  * @property int $id
@@ -32,7 +32,7 @@ use Illuminate\Support\Str;
  * @property string|null $lsk_number
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
- *  * @property string|null $public_id
+ *                                   * @property string|null $public_id
  * @property bool $active
  * @property bool $is_advocate
  * @property Carbon|null $last_login_at

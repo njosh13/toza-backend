@@ -5,11 +5,11 @@ declare(strict_types=1);
 use App\Domain\Aro\Models\AroVersion;
 use App\Domain\Billing\Models\Bill;
 use App\Domain\Billing\Models\MatterClassification;
+use App\Enums\FirmRole;
 use App\Models\Client;
 use App\Models\Firm;
 use App\Models\Matter;
 use Inertia\Testing\AssertableInertia as Assert;
-use App\Enums\FirmRole;
 
 beforeEach(fn () => seedPublishedAro());
 

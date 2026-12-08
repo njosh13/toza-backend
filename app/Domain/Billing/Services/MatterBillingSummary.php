@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Billing\Services;
 
 use App\Enums\BillStatus;
-use App\Models\Matter;
 use App\Enums\EstimateStatus;
 use App\Models\Estimate;
+use App\Models\Matter;
 
 /**
  * GET /matters/{id}/billing-summary (api-contract section 6).

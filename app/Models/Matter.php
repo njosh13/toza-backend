@@ -4,17 +4,22 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Auth\HasOwnWork;
 use App\Domain\Billing\Models\Bill;
 use App\Domain\Billing\Models\ChargeableItem;
 use App\Domain\Billing\Models\FeeAgreement;
 use App\Domain\Billing\Models\MatterClassification;
 use App\Enums\CourtLevel;
-use App\Enums\FeeAgreementType;
 use App\Enums\EngagementLetterStatus;
 use App\Enums\EstimateStatus;
+use App\Enums\FeeAgreementType;
+use App\Enums\FirmRole;
+use App\Enums\Forum;
+use App\Enums\MatterType;
 use App\Tenancy\BelongsToFirm;
 use Database\Factories\MatterFactory;
 use Illuminate\Database\Eloquent\Attributes\UseFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -23,11 +28,6 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
-use App\Auth\HasOwnWork;
-use App\Enums\FirmRole;
-use Illuminate\Database\Eloquent\Builder;
-use App\Enums\Forum;
-use App\Enums\MatterType;
 
 /**
  * @property string $id
@@ -45,7 +45,7 @@ use App\Enums\MatterType;
  * @property-read MatterClassification|null $classification
  * @property-read int|null $unbilled_count
  * @property int|null $responsible_advocate_id
- *  * @property MatterType $matter_type
+ *                                             * @property MatterType $matter_type
  * @property Forum $forum
  * @property Carbon|null $completed_on
  * @property Carbon|null $schedule5_election_notice_on
@@ -61,7 +61,7 @@ final class Matter extends Model
         'value_cents', 'status', 'opened_on', 'matter_type', 'forum', 'completed_on', 'schedule5_election_notice_on',
     ];
 
-        protected static function booted(): void
+    protected static function booted(): void
     {
         self::saving(function (self $matter): void {
             // matter_type/forum and the legacy court_level describe the same thing.

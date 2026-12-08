@@ -19,7 +19,6 @@ use InvalidArgumentException;
  */
 final class FirmLogo
 {
-
     public const EXTENSIONS = ['png', 'jpg', 'webp', 'svg'];
 
     public function __construct(private readonly SvgSanitizer $svg) {}

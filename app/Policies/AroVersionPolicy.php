@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Auth\Action;
 use App\Domain\Aro\Models\AroVersion;
 use App\Models\User;
 use App\Policies\Concerns\ResolvesFirmRole;
-use App\Auth\Action;
 
 /**
  * The ARO catalogue is global data. Any member may browse it; firm owners and

@@ -3,14 +3,14 @@
 declare(strict_types=1);
 
 use App\Enums\FirmRole;
+use App\Enums\MatterType;
 use App\Models\Client;
+use App\Models\EngagementLetter;
+use App\Models\Estimate;
 use App\Models\Matter;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Database\Seeders\DemoSeeder;
-use App\Enums\MatterType;
-use App\Models\EngagementLetter;
-use App\Models\Estimate;
 
 beforeEach(function () {
     seedAro();
@@ -46,7 +46,7 @@ it('gives every demo user the password "password"', function () {
 it('hides other associates\' matters from an associate but not from a partner', function () {
     $amina = ($this->as)('associate@example.com');
     expect(Matter::query()->visibleTo($amina)->pluck('title')->all())->toHaveCount(3)
-    ->and(Matter::query()->visibleTo($amina)->pluck('responsible_advocate_id')->unique()->all())->toBe([$amina->id]);
+        ->and(Matter::query()->visibleTo($amina)->pluck('responsible_advocate_id')->unique()->all())->toBe([$amina->id]);
 
     $zawadi = ($this->as)('associate2@example.com');
     expect(Matter::query()->visibleTo($zawadi)->count())->toBe(3);
@@ -93,7 +93,7 @@ it('gives the firm profile placeholder wording and the second firm different set
     ($this->as)('admin@example.com');
     $kimondo = $this->getJson('/api/v1/firm')->assertOk()->json('data');
 
-    expect($kimondo['bill_terms'])->not->toBeEmpty()->and($kimondo['address_lines'])->toBe(["Reinsurance Plaza, 4th Floor", "Taifa Road, Nairobi"])
+    expect($kimondo['bill_terms'])->not->toBeEmpty()->and($kimondo['address_lines'])->toBe(['Reinsurance Plaza, 4th Floor', 'Taifa Road, Nairobi'])
         ->and($kimondo['defaults']['floor_protection_mode'])->toBe('warn');
 
     ($this->as)('mutua@example.com');

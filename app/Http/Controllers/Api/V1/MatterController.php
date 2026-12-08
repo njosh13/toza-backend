@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Billing\Services\MatterBillingSummary;
+use App\Enums\EstimateStatus;
 use App\Http\Api\ApiResponse;
 use App\Http\Api\InvalidStateException;
 use App\Http\Api\ListQuery;
@@ -19,7 +20,6 @@ use App\Support\OrderCalendar;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use App\Enums\EstimateStatus;
 
 /** Matters follow the ownership scope: an associate sees only their own (404 on others). */
 final class MatterController extends Controller

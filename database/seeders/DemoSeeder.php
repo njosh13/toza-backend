@@ -9,21 +9,21 @@ use App\Domain\Aro\Models\AroVersion;
 use App\Domain\Billing\Models\FeeAgreement;
 use App\Domain\Billing\Models\MatterClassification;
 use App\Domain\Billing\Services\ChargeableItemWriter;
+use App\Domain\Calculation\CalculationInput;
+use App\Domain\Estimate\EngagementLetterWorkflow;
+use App\Domain\Estimate\EstimateDraft;
+use App\Domain\Estimate\EstimateWorkflow;
 use App\Enums\CourtLevel;
 use App\Enums\FirmRole;
 use App\Enums\Forum;
 use App\Enums\MatterType;
 use App\Models\Client;
+use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Database\Seeder;
-use App\Domain\Calculation\CalculationInput;
-use App\Domain\Estimate\EngagementLetterWorkflow;
-use App\Domain\Estimate\EstimateDraft;
-use App\Domain\Estimate\EstimateWorkflow;
-use App\Models\Estimate;
 
 /**
  * A firm, two users (reviewer + publisher for the two-person gate), clients
@@ -32,7 +32,7 @@ use App\Models\Estimate;
  */
 final class DemoSeeder extends Seeder
 {
-        private function user(string $email, string $name, bool $isAdvocate = false): User
+    private function user(string $email, string $name, bool $isAdvocate = false): User
     {
         $user = User::query()->firstOrCreate(
             ['email' => $email],
@@ -43,7 +43,7 @@ final class DemoSeeder extends Seeder
         return $user;
     }
 
-        public function run(): void
+    public function run(): void
     {
         // The demo team: one user per contract role, plus a second associate so
         // the ownership scope has something to hide. Every password is "password".

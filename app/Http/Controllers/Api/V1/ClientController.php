@@ -13,9 +13,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\SaveClientRequest;
 use App\Http\Resources\Api\ClientResource;
 use App\Models\Client;
+use App\Models\Estimate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use App\Models\Estimate;
 
 /** Clients are visible to every role (api-contract section 2). */
 final class ClientController extends Controller

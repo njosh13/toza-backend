@@ -48,38 +48,37 @@ final class Firm extends Model
     ];
 
     /** Wording blocks, each a list of paragraphs or lines (api-contract section 15). */
-public const WORDING = [
-    'estimate_terms', 'bill_terms', 'engagement_terms', 'election_notice',
-    'certificate_62a', 'certificate_68a', 'bank_details', 'mpesa_details',
-];
+    public const WORDING = [
+        'estimate_terms', 'bill_terms', 'engagement_terms', 'election_notice',
+        'certificate_62a', 'certificate_68a', 'bank_details', 'mpesa_details',
+    ];
 
-/** Defaults of `defaults` (api-contract section 15). */
-public const DEFAULT_SETTINGS = [
-    'require_second_reviewer' => false,
-    'floor_protection_mode' => 'warn',
-    'reminder_lead_days' => [7, 3, 1],
-];
+    /** Defaults of `defaults` (api-contract section 15). */
+    public const DEFAULT_SETTINGS = [
+        'require_second_reviewer' => false,
+        'floor_protection_mode' => 'warn',
+        'reminder_lead_days' => [7, 3, 1],
+    ];
 
-protected static function booted(): void
-{
-    // The legacy single-text address and the contract's list of lines stay in step.
-    self::saving(function (self $firm): void {
-        if ($firm->isDirty('address_lines') && ! $firm->isDirty('address')) {
-            $firm->address = $firm->address_lines === null ? null : implode("\n", $firm->address_lines);
-        } elseif ($firm->isDirty('address') && ! $firm->isDirty('address_lines')) {
-            $firm->address_lines = $firm->address === null
-                ? null
-                : array_values(array_filter(array_map('trim', preg_split('/\R/', $firm->address) ?: [])));
-        }
-    });
-}
+    protected static function booted(): void
+    {
+        // The legacy single-text address and the contract's list of lines stay in step.
+        self::saving(function (self $firm): void {
+            if ($firm->isDirty('address_lines') && ! $firm->isDirty('address')) {
+                $firm->address = $firm->address_lines === null ? null : implode("\n", $firm->address_lines);
+            } elseif ($firm->isDirty('address') && ! $firm->isDirty('address_lines')) {
+                $firm->address_lines = $firm->address === null
+                    ? null
+                    : array_values(array_filter(array_map('trim', preg_split('/\R/', $firm->address) ?: [])));
+            }
+        });
+    }
 
     /**
      * The firm's defaults with the stored values merged over the built-in ones.
      *
      * @return array{require_second_reviewer: bool, floor_protection_mode: string, reminder_lead_days: list<int>}
      */
-
     public function settings(): array
     {
         /** @var array{require_second_reviewer: bool, floor_protection_mode: string, reminder_lead_days: list<int>} */
