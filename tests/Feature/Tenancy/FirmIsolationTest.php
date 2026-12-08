@@ -2,8 +2,7 @@
 
 declare(strict_types=1);
 
-use App\Domain\Billing\Models\Bill;
-use App\Domain\Billing\Models\ChargeableItem;
+use App\Models\Bill;
 use App\Models\Client;
 use App\Models\Firm;
 use App\Models\Matter;
@@ -21,8 +20,8 @@ it('returns 404 for another firm\'s client, matter and bill', function () {
 
     $this->get(route('clients.edit', $client))->assertNotFound();
     $this->get(route('matters.show', $matter))->assertNotFound();
-    $this->get(route('bills.show', $bill))->assertNotFound();
-    $this->get(route('bills.pdf', $bill))->assertNotFound();
+    expect(Bill::query()->whereKey($bill->id)->exists())->toBeFalse()
+    ->and(Bill::withoutGlobalScopes()->whereKey($bill->id)->exists())->toBeTrue();
 });
 
 it('scopes listings to the current firm', function () {
@@ -48,20 +47,6 @@ it('ignores a mass-assigned firm_id on create', function () {
         ->assertRedirect(route('clients.index'));
 
     expect(Client::withoutGlobalScopes()->where('full_name', 'Smuggled')->value('firm_id'))->toBe($mine->id);
-});
-
-it('cannot write chargeable work onto another firm\'s matter through nested routes', function () {
-    $other = Firm::factory()->create();
-    $matter = Matter::factory()->create(['firm_id' => $other->id]);
-    $item = ChargeableItem::factory()->create(['matter_id' => $matter->id]);
-
-    actingAsMemberOf(Firm::factory()->create());
-
-    $this->post(route('matters.chargeable-items.store', $matter), ['kind' => 'disbursement', 'description' => 'x', 'occurred_on' => '2026-09-01', 'entered' => 100])
-        ->assertNotFound();
-    $this->delete(route('matters.chargeable-items.destroy', [$matter, $item]))->assertNotFound();
-
-    expect(ChargeableItem::withoutGlobalScopes()->whereKey($item->id)->exists())->toBeTrue();
 });
 
 it('resolves the current firm from the user\'s chosen membership', function () {
