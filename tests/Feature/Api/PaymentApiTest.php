@@ -258,3 +258,145 @@ it('lists payments with filters, search and sort, scoped to the associate\'s own
     $this->actingAs($this->accounts);
     expect($this->getJson('/api/v1/payments')->json('meta.total'))->toBe(3);
 });
+
+// ---------------------------------------------------------------- interest (Rule 7)
+
+it('rounds simple interest half up per segment, in whole integers', function () {
+    // 116,000.00 x 14% x 10 / 365 = 444.9315... => 444.93
+    expect(InterestCalculator::interest(116_000_00, 10))->toBe(444_93)
+        ->and(InterestCalculator::interest(0, 30))->toBe(0)
+        ->and(InterestCalculator::interest(100_00, 0))->toBe(0)
+        // 1,000.00 x 14% x 1 / 365 = 0.3835616... => 0.38
+        ->and(InterestCalculator::interest(1_000_00, 1))->toBe(38)
+        // exactly half: 3650 cents x 14% x 5 / 365 = 7.0 (no rounding needed)
+        ->and(InterestCalculator::interest(3_650_00, 5))->toBe(7_00)
+        // x.5 rounds up: 25 x 1400 x 365 / 3,650,000 = 3.5 => 4
+        ->and(InterestCalculator::interest(25, 365))->toBe(4);
+});
+
+it('accrues interest in segments on the balance after each payment and write-off, up to but not including as_of', function () {
+    $bill = ($this->bill)(40);   // delivered 40 days ago; deemed agreed (interest from) 10 days ago
+    $from = $bill->deemed_agreed_on->format('Y-m-d');
+
+    ($this->pay)($bill, ['amount' => 16_000_00, 'paid_on' => payDay(-6)])->assertCreated();
+    $this->postJson("/api/v1/bills/{$bill->id}/write-offs", ['amount' => 10_000_00, 'reason' => 'Goodwill', 'written_off_on' => payDay(-3)])->assertCreated();
+    ($this->pay)($bill, ['amount' => 1_000_00, 'paid_on' => payDay(-2)])->assertCreated()->json('data.id');
+    $voided = ($this->pay)($bill, ['amount' => 50_000_00, 'paid_on' => payDay(-4)])->json('data.id');
+    $this->postJson("/api/v1/payments/{$voided}/void", ['reason' => 'Bounced'])->assertOk();
+
+    $response = $this->getJson("/api/v1/bills/{$bill->id}/interest?as_of=".payDay())->assertOk();
+    assertContract($response, 'interestResponse');
+
+    $segments = $response->json('data.segments');
+    expect($response->json('data'))->toMatchArray(['bill_id' => $bill->id, 'as_of' => payDay(), 'rate' => 1400, 'interest_from' => $from, 'claimed_on' => null, 'days' => 10, 'eligible' => true])
+        ->and($segments)->toBe([
+            ['from' => $from, 'to' => payDay(-6), 'balance' => 116_000_00, 'days' => 4, 'interest' => InterestCalculator::interest(116_000_00, 4)],
+            ['from' => payDay(-6), 'to' => payDay(-3), 'balance' => 100_000_00, 'days' => 3, 'interest' => InterestCalculator::interest(100_000_00, 3)],
+            ['from' => payDay(-3), 'to' => payDay(-2), 'balance' => 90_000_00, 'days' => 1, 'interest' => InterestCalculator::interest(90_000_00, 1)],
+            ['from' => payDay(-2), 'to' => payDay(), 'balance' => 89_000_00, 'days' => 2, 'interest' => InterestCalculator::interest(89_000_00, 2)],
+        ])
+        ->and($response->json('data.accrued'))->toBe(array_sum(array_column($segments, 'interest')))
+        ->and($response->json('data.method'))->toBeString()->and($response->json('data.note'))->toBeString();
+});
+
+it('counts a payment made before interest starts from the first day, and defaults as_of to today', function () {
+    $bill = ($this->bill)(40);
+    ($this->pay)($bill, ['amount' => 16_000_00, 'paid_on' => payDay(-30)])->assertCreated();
+
+    $data = $this->getJson("/api/v1/bills/{$bill->id}/interest")->assertOk()->json('data');
+
+    expect($data['as_of'])->toBe(payDay())->and($data['segments'])->toHaveCount(1)->and($data['segments'][0]['balance'])->toBe(100_000_00)
+        ->and($data['accrued'])->toBe(InterestCalculator::interest(100_000_00, 10));
+});
+
+it('accrues nothing before interest starts, or on a bill that is not yet issued', function () {
+    $bill = ($this->bill)(5);   // deemed agreed in 25 days
+    $early = $this->getJson("/api/v1/bills/{$bill->id}/interest")->assertOk()->json('data');
+    expect($early['accrued'])->toBe(0)->and($early['days'])->toBe(0)->and($early['segments'])->toBe([])->and($early['eligible'])->toBeTrue()->and($early['note'])->toContain($bill->deemed_agreed_on->format('Y-m-d'));
+
+    $draft = Bill::factory()->create(['matter_id' => $this->matter->id]);
+    $none = $this->getJson("/api/v1/bills/{$draft->id}/interest")->assertOk();
+    assertContract($none, 'interestResponse');
+    expect($none->json('data.eligible'))->toBeFalse()->and($none->json('data.interest_from'))->toBeNull()->and($none->json('data.accrued'))->toBe(0);
+
+    $this->getJson("/api/v1/bills/{$bill->id}/interest?as_of=not-a-date")->assertUnprocessable()->assertJsonValidationErrors(['as_of']);
+});
+
+it('claims interest once the bill is deemed agreed and owes money; the date is checked', function () {
+    $bill = ($this->bill)(40);
+
+    $this->actingAs($this->accounts);
+    $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", ['claimed_on' => payDay()])->assertForbidden();
+
+    $this->actingAs($this->amina);
+    $this->getJson("/api/v1/bills/{$bill->id}")->assertJsonPath('data.allowed_actions', ['agree', 'dispute', 'revise', 'record_payment', 'write_off', 'claim_interest']);
+    $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", [])->assertUnprocessable()->assertJsonValidationErrors(['claimed_on']);
+    $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", ['claimed_on' => payDay(1)])->assertUnprocessable()->assertJsonValidationErrors(['claimed_on']);
+    $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", ['claimed_on' => payDay(-41)])->assertUnprocessable()->assertJsonValidationErrors(['claimed_on']);
+
+    $claimed = $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", ['claimed_on' => payDay(-1)])->assertOk();
+    assertContract($claimed, 'billResponse');
+    $claimed->assertJsonPath('data.interest_claimed_on', payDay(-1))->assertJsonPath('data.allowed_actions', ['agree', 'dispute', 'revise', 'record_payment', 'write_off']);
+
+    $this->postJson("/api/v1/bills/{$bill->id}/interest-claim", ['claimed_on' => payDay()])->assertStatus(409);
+    $this->getJson("/api/v1/bills/{$bill->id}/interest")->assertJsonPath('data.claimed_on', payDay(-1));
+});
+
+it('does not offer an interest claim before the deemed date, on a paid bill, or on a draft', function () {
+    $early = ($this->bill)(5, 'BILL-E');
+    $this->postJson("/api/v1/bills/{$early->id}/interest-claim", ['claimed_on' => payDay()])->assertStatus(409);
+
+    $paid = ($this->bill)(40, 'BILL-F');
+    ($this->pay)($paid, ['amount' => 116_000_00])->assertCreated();
+    $this->postJson("/api/v1/bills/{$paid->id}/interest-claim", ['claimed_on' => payDay()])->assertStatus(409);
+
+    $draft = Bill::factory()->create(['matter_id' => $this->matter->id]);
+    $this->postJson("/api/v1/bills/{$draft->id}/interest-claim", ['claimed_on' => payDay()])->assertStatus(409);
+
+    $superseded = Bill::factory()->issued('BILL-G', payDay(-40))->create(['matter_id' => $this->matter->id, 'status' => 'superseded']);
+    $this->postJson("/api/v1/bills/{$superseded->id}/interest-claim", ['claimed_on' => payDay()])->assertStatus(409);
+});
+
+// ---------------------------------------------------------------- Rule 6 (the daily job)
+
+it('deems an undisputed issued bill agreed the day after its deemed date, and leaves the others', function () {
+    $due = ($this->bill)(32, 'BILL-R-1');      // deemed agreed 2 days ago
+    $today = ($this->bill)(30, 'BILL-R-2');    // the date is today or yesterday depending on month length: tested below
+    $future = ($this->bill)(5, 'BILL-R-3');
+    $disputed = Bill::factory()->issued('BILL-R-4', payDay(-40))->create(['matter_id' => $this->matter->id, 'status' => 'disputed', 'disputed_on' => payDay(-35), 'dispute_reason' => 'x']);
+    $applied = Bill::factory()->issued('BILL-R-5', payDay(-40))->create(['matter_id' => $this->matter->id, 'taxation_applied_for_on' => payDay(-35)]);
+    $draft = Bill::factory()->create(['matter_id' => $this->matter->id]);
+
+    $this->artisan('bills:deem-agreed')->assertSuccessful();
+
+    $due->refresh();
+    expect($due->status->value)->toBe('agreed')->and($due->agreement_basis)->toBe('deemed')->and($due->agreed_on->format('Y-m-d'))->toBe($due->deemed_agreed_on->format('Y-m-d'))
+        ->and($future->refresh()->status->value)->toBe('issued')
+        ->and($disputed->refresh()->status->value)->toBe('disputed')
+        ->and($applied->refresh()->status->value)->toBe('issued')
+        ->and($draft->refresh()->status->value)->toBe('draft')
+        ->and($today->refresh()->deemed_agreed_on)->not->toBeNull();
+
+    // Twice is harmless.
+    $this->artisan('bills:deem-agreed')->assertSuccessful();
+    expect($due->refresh()->status->value)->toBe('agreed');
+
+    $this->getJson("/api/v1/bills/{$due->id}")->assertJsonPath('data.agreement_basis', 'deemed')->assertJsonPath('data.allowed_actions', ['revise', 'record_payment', 'write_off', 'claim_interest']);
+});
+
+it('does not deem a bill agreed on the very day its deemed date falls', function () {
+    $bill = Bill::factory()->issued('BILL-DAY', payDay(-10))->create(['matter_id' => $this->matter->id, 'deemed_agreed_on' => payDay()]);
+
+    $this->artisan('bills:deem-agreed')->assertSuccessful();
+    expect($bill->refresh()->status->value)->toBe('issued');
+
+    $this->travel(1)->days();
+    $this->artisan('bills:deem-agreed')->assertSuccessful();
+    expect($bill->refresh()->status->value)->toBe('agreed');
+});
+
+it('is on the scheduler, daily after the estimate expiry job, in Nairobi', function () {
+    $event = collect(app(Schedule::class)->events())->first(fn ($e) => str_contains($e->command, 'bills:deem-agreed'));
+
+    expect($event)->not->toBeNull()->and($event->expression)->toBe('20 0 * * *')->and($event->timezone)->toBe('Africa/Nairobi');
+});
