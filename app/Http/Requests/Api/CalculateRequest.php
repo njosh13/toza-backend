@@ -38,7 +38,7 @@ class CalculateRequest extends FormRequest
         return true;
     }
 
-    private function forBill(): bool
+    protected function forBill(): bool
     {
         return $this->is('*/bills/calculate');
     }
