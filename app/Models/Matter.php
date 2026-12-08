@@ -5,14 +5,9 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Auth\HasOwnWork;
-use App\Domain\Billing\Models\Bill;
-use App\Domain\Billing\Models\ChargeableItem;
-use App\Domain\Billing\Models\FeeAgreement;
-use App\Domain\Billing\Models\MatterClassification;
 use App\Enums\CourtLevel;
 use App\Enums\EngagementLetterStatus;
 use App\Enums\EstimateStatus;
-use App\Enums\FeeAgreementType;
 use App\Enums\FirmRole;
 use App\Enums\Forum;
 use App\Enums\MatterType;
@@ -25,7 +20,6 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
 
@@ -33,22 +27,20 @@ use Illuminate\Support\Carbon;
  * @property string $id
  * @property string $firm_id
  * @property string $client_id
+ * @property int|null $responsible_advocate_id
  * @property string $title
  * @property string|null $reference
  * @property CourtLevel $court_level
+ * @property MatterType $matter_type
+ * @property Forum $forum
+ * @property Carbon|null $completed_on
+ * @property Carbon|null $schedule5_election_notice_on
  * @property string|null $cause_number
  * @property string|null $description
  * @property int|null $value_cents
  * @property string $status
  * @property Carbon|null $opened_on
  * @property-read Client $client
- * @property-read MatterClassification|null $classification
- * @property-read int|null $unbilled_count
- * @property int|null $responsible_advocate_id
- *                                             * @property MatterType $matter_type
- * @property Forum $forum
- * @property Carbon|null $completed_on
- * @property Carbon|null $schedule5_election_notice_on
  */
 #[UseFactory(MatterFactory::class)]
 final class Matter extends Model
@@ -63,9 +55,9 @@ final class Matter extends Model
 
     protected static function booted(): void
     {
+        // The contract's matter_type/forum and the legacy court_level describe the
+        // same thing. Whichever side was written drives the other.
         self::saving(function (self $matter): void {
-            // matter_type/forum and the legacy court_level describe the same thing.
-            // Whichever side was written drives the other.
             $matter->court_level ??= CourtLevel::None;
 
             $typeWritten = $matter->isDirty('matter_type');
@@ -82,6 +74,7 @@ final class Matter extends Model
                 $matter->forum = Forum::fromCourtLevel($matter->court_level);
             }
         });
+
         // A matter an associate opens with no responsible advocate is theirs,
         // otherwise they could create a matter they are then not allowed to see.
         self::creating(function (self $matter): void {
@@ -94,6 +87,12 @@ final class Matter extends Model
                 $matter->responsible_advocate_id = $user->getKey();
             }
         });
+    }
+
+    /** The Schedule of the Order, derived from the matter type. */
+    public function schedule(): int
+    {
+        return $this->matter_type->schedule();
     }
 
     /** A matter is an associate's own work when they are its responsible advocate. */
@@ -112,36 +111,6 @@ final class Matter extends Model
     public function client(): BelongsTo
     {
         return $this->belongsTo(Client::class);
-    }
-
-    /** @return HasOne<MatterClassification, $this> */
-    public function classification(): HasOne
-    {
-        return $this->hasOne(MatterClassification::class)->where('is_active', true)->latest();
-    }
-
-    /** @return HasMany<MatterClassification, $this> */
-    public function classifications(): HasMany
-    {
-        return $this->hasMany(MatterClassification::class);
-    }
-
-    /** @return HasMany<FeeAgreement, $this> */
-    public function feeAgreements(): HasMany
-    {
-        return $this->hasMany(FeeAgreement::class);
-    }
-
-    /** @return HasMany<ChargeableItem, $this> */
-    public function chargeableItems(): HasMany
-    {
-        return $this->hasMany(ChargeableItem::class)->orderBy('occurred_on')->orderBy('created_at');
-    }
-
-    /** @return HasMany<Bill, $this> */
-    public function bills(): HasMany
-    {
-        return $this->hasMany(Bill::class);
     }
 
     /** @return HasMany<Estimate, $this> */
@@ -176,8 +145,8 @@ final class Matter extends Model
 
     /**
      * Derived (never stored): Rule 22. True when a sent, accepted or converted estimate on this matter is charged
-     * on Schedule 5 although the matter's own Schedule is not 5. (Bills join in once they carry the contract
-     * lifecycle, Phase 6.) `withExists` can pre-load it for a list as `election_estimate_exists`.
+     * on Schedule 5 although the matter's own Schedule is not 5, or so is a reviewed, issued, agreed, disputed or taxed bill.
+     * `withExists` can pre-load it for a list as `election_estimate_exists` and `election_bill_exists`.
      */
     public function schedule5ElectionRequired(): bool
     {
@@ -185,47 +154,30 @@ final class Matter extends Model
             return false;
         }
 
-        if (array_key_exists('election_estimate_exists', $this->attributes)) {
-            return (bool) $this->attributes['election_estimate_exists'];
+        if (array_key_exists('election_estimate_exists', $this->attributes) && array_key_exists('election_bill_exists', $this->attributes)) {
+            return (bool) $this->attributes['election_estimate_exists'] || (bool) $this->attributes['election_bill_exists'];
         }
 
-        return $this->estimates()->whereIn('status', array_map(fn (EstimateStatus $s) => $s->value, self::ELECTION_ESTIMATE_STATUSES))->where('basis', 'schedule5_hourly')->exists();
+        return $this->estimates()->whereIn('status', array_map(fn (EstimateStatus $s) => $s->value, self::ELECTION_ESTIMATE_STATUSES))->where('basis', 'schedule5_hourly')->exists()
+            || $this->bills()->whereIn('status', Bill::ELECTION_STATUSES)->where('basis', 'schedule5_hourly')->exists();
     }
 
-    public function activeAgreement(FeeAgreementType $type): ?FeeAgreement
+    /** @return HasMany<Bill, $this> */
+    public function bills(): HasMany
     {
-        return $this->feeAgreements->first(fn (FeeAgreement $a) => $a->is_active && $a->type === $type);
-    }
-
-    /** Para 22: the election must be signified in writing before or with the bill. */
-    public function hasCommunicatedElection(): bool
-    {
-        $election = $this->activeAgreement(FeeAgreementType::Schedule5Election);
-
-        return $election !== null && $election->election_communicated_at !== null;
-    }
-
-    public function isExemptFromScale(): bool
-    {
-        return (bool) $this->classification?->is_exempt;
+        return $this->hasMany(Bill::class);
     }
 
     protected function casts(): array
     {
         return [
             'court_level' => CourtLevel::class,
-            'value_cents' => 'integer',
-            'opened_on' => 'date',
             'matter_type' => MatterType::class,
             'forum' => Forum::class,
             'completed_on' => 'date',
             'schedule5_election_notice_on' => 'date',
+            'value_cents' => 'integer',
+            'opened_on' => 'date',
         ];
-    }
-
-    /** The Schedule of the Order, derived from the matter type. */
-    public function schedule(): int
-    {
-        return $this->matter_type->schedule();
     }
 }
