@@ -11,6 +11,9 @@ use App\Models\Matter;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Database\Seeders\DemoSeeder;
+use App\Models\Bill;
+use App\Models\Payment;
+use App\Models\WriteOff;
 
 beforeEach(function () {
     seedAro();
@@ -165,4 +168,29 @@ it('lets an associate see only the estimates they wrote or on their own matters'
     }
 
     expect($rows->count())->toBeLessThan(Estimate::query()->count());
+});
+
+it('seeds bills in every state but taxed, with payments, a void, a write-off and an interest claim', function () {
+    ($this->as)('test@example.com');
+
+    $statuses = Bill::query()->pluck('status')->map(fn ($s) => $s->value)->unique()->sort()->values()->all();
+    expect($statuses)->toBe(['agreed', 'disputed', 'draft', 'issued', 'reviewed', 'superseded']);
+
+    expect(Payment::query()->whereNotNull('voided_at')->count())->toBe(1)
+        ->and(WriteOff::query()->count())->toBeGreaterThanOrEqual(1)
+        ->and(Bill::query()->whereNotNull('interest_claimed_on')->count())->toBe(1)
+        ->and(Bill::query()->where('agreement_basis', 'deemed')->count())->toBeGreaterThanOrEqual(1);
+
+    $this->getJson('/api/v1/bills?per_page=100')->assertOk()->tap(fn ($r) => assertContract($r, 'billListResponse'));
+    $this->getJson('/api/v1/payments')->assertOk()->tap(fn ($r) => assertContract($r, 'paymentListResponse'));
+    expect($this->getJson('/api/v1/bills?filter[outstanding]=true')->json('meta.total'))->toBeGreaterThan(0);
+});
+
+it('scopes the demo bills and payments to an associate\'s own matters', function () {
+    $all = ($this->as)('test@example.com');
+    $total = $this->getJson('/api/v1/bills?per_page=100')->json('meta.total');
+
+    ($this->as)('associate@example.com');
+    $mine = $this->getJson('/api/v1/bills?per_page=100')->json('meta.total');
+    expect($mine)->toBeLessThan($total);
 });
