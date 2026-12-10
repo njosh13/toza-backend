@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace App\Domain\Billing;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Domain\Calculation\FloorOverride;
 use App\Domain\Calculation\SavedCalculation;
+use App\Domain\Notifications\NotificationType;
+use App\Domain\Notifications\Notifier;
+use App\Domain\Notifications\Recipients;
 use App\Domain\Numbering\DocumentKind;
 use App\Domain\Numbering\DocumentNumberer;
 use App\Enums\BillStatus;
@@ -30,40 +36,62 @@ use Illuminate\Validation\ValidationException;
  *   superseded when a revision is issued. An agreed bill is never taxed.
  *
  * Saving needs a complete calculation, and the engine's answer is stored with the bill and never recalculated.
- * Audit entries arrive with audit_logs in Phase 7.
+ * Every change writes an audit entry in the same transaction (api-contract section 14).
  */
 final class BillWorkflow
 {
-    public function __construct(private readonly SavedCalculation $saved, private readonly DocumentNumberer $numbers) {}
+    public function __construct(
+        private readonly SavedCalculation $saved,
+        private readonly DocumentNumberer $numbers,
+        private readonly AuditLogger $audit,
+        private readonly Notifier $notifier,
+        private readonly Recipients $recipients,
+    ) {}
 
     public function create(BillDraft $draft, User $author, Firm $firm): Bill
     {
         $snapshot = $this->saved->price($draft->input, $firm);
 
-        return Bill::create([
-            ...$this->columns($draft, $snapshot),
-            'number' => null,
-            'version' => 1,
-            'status' => BillStatus::Draft,
-            'created_by' => $author->id,
-        ]);
+        return DB::transaction(function () use ($draft, $author, $snapshot): Bill {
+            $bill = Bill::create([
+                ...$this->columns($draft, $snapshot),
+                'number' => null,
+                'version' => 1,
+                'status' => BillStatus::Draft,
+                'created_by' => $author->id,
+            ]);
+
+            $this->audit->record('bill.created', $bill, Changes::created(Tracked::bill($bill), Tracked::BILL), actor: $author);
+
+            return $bill;
+        });
     }
 
     /** Edit a draft: the calculation is run again and the new answer replaces the stored one. */
     public function update(Bill $bill, BillDraft $draft, Firm $firm): Bill
     {
         $this->assertAllowed($bill, 'edit');
-        $bill->update($this->columns($draft, $this->saved->price($draft->input, $firm)));
+        $columns = $this->columns($draft, $this->saved->price($draft->input, $firm));
 
-        return $bill;
+        return DB::transaction(function () use ($bill, $columns): Bill {
+            $before = Tracked::bill($bill);
+            $bill->update($columns);
+            $this->audit->record('bill.updated', $bill, Changes::diff($before, Tracked::bill($bill), Tracked::BILL));
+
+            return $bill;
+        });
     }
 
     public function delete(Bill $bill): void
     {
         $this->assertAllowed($bill, 'delete');
 
-        // A deleted draft revision gives its version number back, so the next revision is not blocked by a ghost.
-        $bill->supersedes_id !== null ? $bill->forceDelete() : $bill->delete();
+        DB::transaction(function () use ($bill): void {
+            $this->audit->record('bill.deleted', $bill);
+
+            // A deleted draft revision gives its version number back, so the next revision is not blocked by a ghost.
+            $bill->supersedes_id !== null ? $bill->forceDelete() : $bill->delete();
+        });
     }
 
     /**
@@ -86,18 +114,27 @@ final class BillWorkflow
 
         $override = FloorOverride::resolve($bill->result_snapshot, $user, $overrideReason, 'bill', 'review a bill');
 
-        $bill->update(['status' => BillStatus::Reviewed, 'reviewed_by' => $user->id, ...$override]);
+        return DB::transaction(function () use ($bill, $user, $override): Bill {
+            $bill->update(['status' => BillStatus::Reviewed, 'reviewed_by' => $user->id, ...$override]);
 
-        return $bill;
+            // The Rule 3 floor override is recorded with its reason and who gave it.
+            $this->audit->record('bill.reviewed', $bill, Changes::status('draft', 'reviewed'), $override['floor_override_reason'] ?? null, $user);
+
+            return $bill;
+        });
     }
 
     /** reviewed -> draft. A floor override belonged to that review, so it is cleared. */
     public function returnToDraft(Bill $bill): Bill
     {
         $this->assertAllowed($bill, 'return_to_draft');
-        $bill->update(['status' => BillStatus::Draft, 'reviewed_by' => null, 'floor_override_reason' => null, 'floor_overridden_by_name' => null]);
 
-        return $bill;
+        return DB::transaction(function () use ($bill): Bill {
+            $bill->update(['status' => BillStatus::Draft, 'reviewed_by' => null, 'floor_override_reason' => null, 'floor_overridden_by_name' => null]);
+            $this->audit->record('bill.returned_to_draft', $bill, Changes::status('reviewed', 'draft'));
+
+            return $bill;
+        });
     }
 
     /**
@@ -125,6 +162,7 @@ final class BillWorkflow
             $issuedOn = $calendar->todayString();
 
             $bill->load(['client', 'matter']);
+            $hadNumber = $bill->number !== null;
 
             $bill->update([
                 'number' => $number,
@@ -137,7 +175,19 @@ final class BillWorkflow
                 'issued_snapshot' => $this->snapshot($bill, $number, $issuedOn, $deliveredOn),
             ]);
 
-            $original?->update(['status' => BillStatus::Superseded]);
+            $this->audit->record('bill.issued', $bill, [
+                ...Changes::status('reviewed', 'issued'),
+                ...($hadNumber ? [] : [Changes::make('number', 'Number', 'text', null, $number)]),
+                Changes::make('issued_on', 'Issued on', 'date', null, $issuedOn),
+                Changes::make('delivered_on', 'Delivered on', 'date', null, $deliveredOn),
+                Changes::make('deemed_agreed_on', 'Deemed agreed on', 'date', null, $bill->deemed_agreed_on->format('Y-m-d')),
+            ], actor: $user);
+
+            if ($original !== null) {
+                $from = $original->status->value;
+                $original->update(['status' => BillStatus::Superseded]);
+                $this->audit->record('bill.superseded', $original, Changes::status($from, 'superseded'), actor: $user);
+            }
 
             return $bill;
         });
@@ -156,9 +206,18 @@ final class BillWorkflow
                 : 'The bill cannot be agreed before the day it was delivered.']]);
         }
 
-        $bill->update(['status' => BillStatus::Agreed, 'agreed_on' => $agreedOn, 'agreement_basis' => 'express']);
+        return DB::transaction(function () use ($bill, $agreedOn): Bill {
+            $from = $bill->status->value;
+            $bill->update(['status' => BillStatus::Agreed, 'agreed_on' => $agreedOn, 'agreement_basis' => 'express']);
 
-        return $bill;
+            $this->audit->record('bill.agreed', $bill, [
+                ...Changes::status($from, 'agreed'),
+                Changes::make('agreed_on', 'Agreed on', 'date', null, $agreedOn),
+                Changes::make('agreement_basis', 'Agreement', 'enum', null, 'express'),
+            ]);
+
+            return $bill;
+        });
     }
 
     /** issued -> disputed. Stops the Rule 6 clock. */
@@ -176,14 +235,33 @@ final class BillWorkflow
             throw ValidationException::withMessages(['taxation_applied_for_on' => ['Taxation cannot be applied for before the day the bill was delivered.']]);
         }
 
-        $bill->update([
-            'status' => BillStatus::Disputed,
-            'disputed_on' => $disputedOn,
-            'dispute_reason' => trim($reason),
-            'taxation_applied_for_on' => $taxationAppliedForOn,
-        ]);
+        return DB::transaction(function () use ($bill, $disputedOn, $reason, $taxationAppliedForOn): Bill {
+            $bill->update([
+                'status' => BillStatus::Disputed,
+                'disputed_on' => $disputedOn,
+                'dispute_reason' => trim($reason),
+                'taxation_applied_for_on' => $taxationAppliedForOn,
+            ]);
 
-        return $bill;
+            $this->audit->record('bill.disputed', $bill, [
+                ...Changes::status('issued', 'disputed'),
+                Changes::make('disputed_on', 'Disputed on', 'date', null, $disputedOn),
+                ...($taxationAppliedForOn === null ? [] : [Changes::make('taxation_applied_for_on', 'Taxation applied for on', 'date', null, $taxationAppliedForOn)]),
+            ], $reason);
+
+            $actor = auth()->user();
+            $this->notifier->notify(
+                Firm::query()->findOrFail($bill->firm_id),
+                $this->recipients->forBill($bill, $actor instanceof User ? $actor : null),
+                NotificationType::BillDisputed,
+                "disputed:{$bill->id}:{$disputedOn}",
+                "Bill {$bill->number} was disputed",
+                trim($reason),
+                ['kind' => 'bill', 'id' => $bill->id],
+            );
+
+            return $bill;
+        });
     }
 
     /**
@@ -194,15 +272,21 @@ final class BillWorkflow
     {
         $this->assertAllowed($bill, 'revise');
 
-        return DB::transaction(fn () => Bill::create([
-            ...$bill->only(Bill::CONTENT),
-            'number' => $bill->number,
-            'version' => $bill->version + 1,
-            'supersedes_id' => $bill->id,
-            'revision_reason' => trim($reason),
-            'status' => BillStatus::Draft,
-            'created_by' => $author->id,
-        ]));
+        return DB::transaction(function () use ($bill, $author, $reason): Bill {
+            $revision = Bill::create([
+                ...$bill->only(Bill::CONTENT),
+                'number' => $bill->number,
+                'version' => $bill->version + 1,
+                'supersedes_id' => $bill->id,
+                'revision_reason' => trim($reason),
+                'status' => BillStatus::Draft,
+                'created_by' => $author->id,
+            ]);
+
+            $this->audit->record('bill.revised', $revision, [Changes::make('version', 'Version', 'text', "v{$bill->version}", "v{$revision->version}")], $reason, $author);
+
+            return $revision;
+        });
     }
 
     /** Rule 7: records that interest is claimed. Only on a bill that is owed money and already deemed agreed. */
@@ -214,9 +298,12 @@ final class BillWorkflow
             throw ValidationException::withMessages(['claimed_on' => ['Interest cannot be claimed before the day the bill was delivered.']]);
         }
 
-        $bill->update(['interest_claimed_on' => $claimedOn]);
+        return DB::transaction(function () use ($bill, $claimedOn): Bill {
+            $bill->update(['interest_claimed_on' => $claimedOn]);
+            $this->audit->record('bill.interest_claimed', $bill, [Changes::make('interest_claimed_on', 'Interest claimed on', 'date', null, $claimedOn)]);
 
-        return $bill;
+            return $bill;
+        });
     }
 
     /**
@@ -233,7 +320,26 @@ final class BillWorkflow
             ->whereNull('disputed_on')->whereNull('taxation_applied_for_on')
             ->where('deemed_agreed_on', '<', $today)
             ->each(function (Bill $bill) use (&$count): void {
-                $bill->update(['status' => BillStatus::Agreed, 'agreed_on' => $bill->deemed_agreed_on, 'agreement_basis' => 'deemed']);
+                DB::transaction(function () use ($bill): void {
+                    $bill->update(['status' => BillStatus::Agreed, 'agreed_on' => $bill->deemed_agreed_on, 'agreement_basis' => 'deemed']);
+
+                    // The system did this, whoever is signed in (the scheduler has no one).
+                    $this->audit->recordAsSystem('bill.deemed_agreed', $bill, [
+                        ...Changes::status('issued', 'agreed'),
+                        Changes::make('agreed_on', 'Agreed on', 'date', null, $bill->agreed_on->format('Y-m-d')),
+                        Changes::make('agreement_basis', 'Agreement', 'enum', null, 'deemed'),
+                    ]);
+
+                    $this->notifier->notify(
+                        Firm::query()->findOrFail($bill->firm_id),
+                        $this->recipients->forBill($bill),
+                        NotificationType::BillDeemedAgreed,
+                        "deemed_agreed:{$bill->id}",
+                        "Bill {$bill->number} is now deemed agreed",
+                        'No dispute was raised within a month of delivery (Rule 6). Interest can now be claimed.',
+                        ['kind' => 'bill', 'id' => $bill->id],
+                    );
+                });
                 $count++;
             });
 
