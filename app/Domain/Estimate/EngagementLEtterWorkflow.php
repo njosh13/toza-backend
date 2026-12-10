@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Domain\Estimate;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Domain\Numbering\DocumentKind;
 use App\Domain\Numbering\DocumentNumberer;
 use App\Enums\EngagementLetterStatus;
@@ -19,14 +22,14 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Engagement letters (api-contract section 10): draft [edit, delete, issue] -> issued [sign] -> signed.
- * One letter per matter for now (open question Q23). Audit entries arrive in Phase 7.
+ * One letter per matter for now (open question Q23). Every change writes an audit entry in the same transaction.
  */
 final class EngagementLetterWorkflow
 {
     /** Estimates a letter may point at. */
     private const ESTIMATE_STATUSES = [EstimateStatus::Sent, EstimateStatus::Accepted, EstimateStatus::Converted];
 
-    public function __construct(private readonly DocumentNumberer $numbers) {}
+    public function __construct(private readonly DocumentNumberer $numbers, private readonly AuditLogger $audit) {}
 
     /** @param  string|null  $estimateId  an estimate of this matter that was sent, accepted or converted */
     public function create(Matter $matter, ?string $scope, ?string $estimateId, User $author): EngagementLetter
@@ -37,14 +40,20 @@ final class EngagementLetterWorkflow
 
         $this->checkEstimate($matter, $estimateId);
 
-        return DB::transaction(fn () => EngagementLetter::create([
-            'number' => $this->numbers->next($matter->firm_id, DocumentKind::EngagementLetter),
-            'matter_id' => $matter->id,
-            'estimate_id' => $estimateId,
-            'status' => EngagementLetterStatus::Draft,
-            'scope' => $this->scope($scope) ?? $matter->title,
-            'created_by' => $author->id,
-        ]));
+        return DB::transaction(function () use ($matter, $scope, $estimateId, $author): EngagementLetter {
+            $letter = EngagementLetter::create([
+                'number' => $this->numbers->next($matter->firm_id, DocumentKind::EngagementLetter),
+                'matter_id' => $matter->id,
+                'estimate_id' => $estimateId,
+                'status' => EngagementLetterStatus::Draft,
+                'scope' => $this->scope($scope) ?? $matter->title,
+                'created_by' => $author->id,
+            ]);
+
+            $this->audit->record('engagement_letter.created', $letter, Changes::created(Tracked::letter($letter), Tracked::LETTER), actor: $author);
+
+            return $letter;
+        });
     }
 
     /**
@@ -65,23 +74,35 @@ final class EngagementLetterWorkflow
             $changes['estimate_id'] = $estimateId;
         }
 
-        $letter->update($changes);
+        return DB::transaction(function () use ($letter, $changes): EngagementLetter {
+            $before = Tracked::letter($letter);
+            $letter->update($changes);
+            $this->audit->record('engagement_letter.updated', $letter, Changes::diff($before, Tracked::letter($letter), Tracked::LETTER));
 
-        return $letter;
+            return $letter;
+        });
     }
 
     public function delete(EngagementLetter $letter): void
     {
         $this->assertAllowed($letter, 'delete');
-        $letter->delete();
+
+        DB::transaction(function () use ($letter): void {
+            $this->audit->record('engagement_letter.deleted', $letter);
+            $letter->delete();
+        });
     }
 
     public function issue(EngagementLetter $letter, string $issuedOn): EngagementLetter
     {
         $this->assertAllowed($letter, 'issue');
-        $letter->update(['status' => EngagementLetterStatus::Issued, 'issued_on' => $issuedOn]);
 
-        return $letter;
+        return DB::transaction(function () use ($letter, $issuedOn): EngagementLetter {
+            $letter->update(['status' => EngagementLetterStatus::Issued, 'issued_on' => $issuedOn]);
+            $this->audit->record('engagement_letter.issued', $letter, [...Changes::status('draft', 'issued'), Changes::make('issued_on', 'Issued on', 'date', null, $issuedOn)]);
+
+            return $letter;
+        });
     }
 
     public function sign(EngagementLetter $letter, string $signedOn): EngagementLetter
@@ -92,9 +113,12 @@ final class EngagementLetterWorkflow
             throw ValidationException::withMessages(['signed_on' => ['The letter cannot be signed before the day it was issued.']]);
         }
 
-        $letter->update(['status' => EngagementLetterStatus::Signed, 'signed_on' => $signedOn]);
+        return DB::transaction(function () use ($letter, $signedOn): EngagementLetter {
+            $letter->update(['status' => EngagementLetterStatus::Signed, 'signed_on' => $signedOn]);
+            $this->audit->record('engagement_letter.signed', $letter, [...Changes::status('issued', 'signed'), Changes::make('signed_on', 'Signed on', 'date', null, $signedOn)]);
 
-        return $letter;
+            return $letter;
+        });
     }
 
     /** 409 when the action is not allowed in the letter's state. */
