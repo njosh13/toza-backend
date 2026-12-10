@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Auth\Action;
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Domain\Firm\FirmLogo;
 use App\Http\Api\ApiResponse;
 use App\Http\Controllers\Controller;
@@ -14,13 +17,14 @@ use App\Models\Firm;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\Response;
 
 final class FirmController extends Controller
 {
-    public function __construct(private readonly CurrentFirm $currentFirm, private readonly FirmLogo $logo) {}
+    public function __construct(private readonly CurrentFirm $currentFirm, private readonly FirmLogo $logo, private readonly AuditLogger $audit) {}
 
     /** GET /firm: open to every member. */
     public function show(): JsonResponse
@@ -29,7 +33,7 @@ final class FirmController extends Controller
     }
 
     /** PUT|PATCH /firm (settings.manage): merges; `defaults` merge key by key. */
-    public function update(UpdateFirmRequest $request): JsonResponse
+    public function update(UpdateFirmRequest $request, FirmLogo $logo): JsonResponse
     {
         $firm = $this->firm();
         $data = $request->validated();
@@ -41,18 +45,33 @@ final class FirmController extends Controller
             $data['defaults'] = [...($firm->defaults ?? []), ...$defaults];
         }
 
+        $logoAction = null;
+
         // Pointing the logo at a URL replaces (and deletes) an uploaded file.
         if (array_key_exists('logo_url', $data)) {
             if ($data['logo_url'] === null) {
-                $this->logo->remove($firm);
+                $logoAction = $firm->logo_url !== null || $firm->logo_path !== null ? 'firm.logo_removed' : null;
+                $logo->remove($firm);
                 unset($data['logo_url']);
-            } elseif ($firm->logo_path !== null && $data['logo_url'] !== $firm->logo_url) {
-                Storage::disk(FirmLogo::disk())->delete($firm->logo_path);
-                $data['logo_path'] = null;
+            } elseif ($data['logo_url'] !== $firm->logo_url) {
+                $logoAction = 'firm.logo_updated';
+
+                if ($firm->logo_path !== null) {
+                    Storage::disk(FirmLogo::disk())->delete($firm->logo_path);
+                    $data['logo_path'] = null;
+                }
             }
         }
 
-        $firm->update($data);
+        DB::transaction(function () use ($firm, $data, $logoAction): void {
+            $before = Tracked::firm($firm);
+            $firm->update($data);
+            $this->audit->record('firm.updated', $firm, Changes::diff($before, Tracked::firm($firm), Tracked::FIRM));
+
+            if ($logoAction !== null) {
+                $this->audit->record($logoAction, $firm);
+            }
+        });
 
         return ApiResponse::item(new FirmResource($firm->refresh()));
     }
@@ -65,7 +84,11 @@ final class FirmController extends Controller
         $request->validate(['logo' => ['required', 'file', 'mimes:png,jpg,jpeg,webp,svg', 'max:1024']]);
 
         $firm = $this->firm();
-        $this->logo->store($firm, $request->file('logo'));
+
+        DB::transaction(function () use ($firm, $request): void {
+            $this->logo->store($firm, $request->file('logo'));
+            $this->audit->record('firm.logo_updated', $firm);
+        });
 
         return ApiResponse::item(new FirmResource($firm->refresh()));
     }
@@ -76,7 +99,11 @@ final class FirmController extends Controller
         Gate::authorize(Action::SettingsManage->value);
 
         $firm = $this->firm();
-        $this->logo->remove($firm);
+
+        DB::transaction(function () use ($firm): void {
+            $this->logo->remove($firm);
+            $this->audit->record('firm.logo_removed', $firm);
+        });
 
         return ApiResponse::item(new FirmResource($firm->refresh()));
     }
