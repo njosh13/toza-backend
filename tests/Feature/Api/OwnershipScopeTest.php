@@ -2,16 +2,17 @@
 
 declare(strict_types=1);
 
-use App\Domain\Billing\Models\Bill;
-use App\Domain\Billing\Models\Payment;
 use App\Enums\FirmRole;
 use App\Http\Api\Visible;
+use App\Models\Bill;
 use App\Models\Firm;
 use App\Models\Matter;
+use App\Models\Payment;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 
 beforeEach(function () {
     seedPublishedAro();
@@ -44,7 +45,7 @@ beforeEach(function () {
     $this->bill2 = Bill::factory()->create(['matter_id' => $this->mZawadi->id, 'created_by' => $this->amina->id]);
     $this->bill3 = Bill::factory()->create(['matter_id' => $this->mZawadi->id, 'created_by' => $this->zawadi->id]);
 
-    $pay = fn (Bill $bill) => Payment::create(['bill_id' => $bill->id, 'amount_cents' => 1_000_00, 'method' => 'mpesa', 'received_at' => now()->toDateString()]);
+    $pay = fn (Bill $bill) => Payment::create(['bill_id' => $bill->id, 'client_id' => $bill->client_id, 'matter_id' => $bill->matter_id, 'number' => 'RCT-'.Str::random(6), 'position' => 1, 'amount_cents' => 1_000_00, 'method' => 'mpesa', 'paid_on' => now()->toDateString()]);
     $this->pay1 = $pay($this->bill1);
     $this->pay3 = $pay($this->bill3);
 
