@@ -21,4 +21,13 @@ return [
     // Seed demo firm/users/matters in production too (staging only).
     'demo_seed' => (bool) env('DEMO_SEED', false),
 
+        /*
+    |--------------------------------------------------------------------------
+    | Frontend URL
+    |--------------------------------------------------------------------------
+    |
+    | Where "Open in Toza" links in reminder emails point (the SPA's own address,
+    | e.g. "https://toza.invation-craft.org"). Defaults to the first CORS origin.
+    */
+    'frontend_url' => env('FRONTEND_URL') ?: (explode(',', (string) env('FRONTEND_ORIGINS', 'http://localhost:3000'))[0] ?? null),
 ];
