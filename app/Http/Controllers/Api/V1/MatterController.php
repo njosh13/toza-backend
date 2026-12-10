@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Domain\Billing\Services\MatterBillingSummary;
 use App\Enums\EstimateStatus;
 use App\Http\Api\ApiResponse;
@@ -21,11 +24,12 @@ use App\Support\OrderCalendar;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /** Matters follow the ownership scope: an associate sees only their own (404 on others). */
 final class MatterController extends Controller
 {
-    public function __construct(private readonly MatterBillingSummary $summary) {}
+    public function __construct(private readonly MatterBillingSummary $summary, private readonly AuditLogger $audit) {}
 
     /** GET /matters */
     public function index(Request $request): JsonResponse
@@ -72,7 +76,12 @@ final class MatterController extends Controller
         $columns = $request->columns();
         $columns = $this->completion($columns, null);
 
-        $matter = Matter::create($columns);
+        $matter = DB::transaction(function () use ($columns): Matter {
+            $matter = Matter::create($columns);
+            $this->audit->record('matter.created', $matter->refresh(), Changes::created(Tracked::matter($matter), Tracked::MATTER));
+
+            return $matter;
+        });
 
         return ApiResponse::item(new MatterResource($matter->refresh()->load($this->with($request))), 201);
     }
@@ -91,7 +100,13 @@ final class MatterController extends Controller
     {
         $record = $request->matter() ?? abort(404, 'Not found.');
 
-        $record->update($this->completion($request->columns(), $record));
+        $columns = $this->completion($request->columns(), $record);
+
+        DB::transaction(function () use ($record, $columns): void {
+            $before = Tracked::matter($record);
+            $record->update($columns);
+            $this->audit->record('matter.updated', $record, Changes::diff($before, Tracked::matter($record->refresh()), Tracked::MATTER));
+        });
 
         return ApiResponse::item(new MatterResource($record->refresh()->load($this->with($request))));
     }
@@ -115,7 +130,10 @@ final class MatterController extends Controller
             throw new InvalidStateException('This matter has an engagement letter and cannot be deleted.', 'has_engagement_letters');
         }
 
-        $record->delete();
+        DB::transaction(function () use ($record): void {
+            $this->audit->record('matter.deleted', $record);
+            $record->delete();
+        });
 
         return ApiResponse::noContent();
     }
