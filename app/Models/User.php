@@ -32,11 +32,13 @@ use Laravel\Fortify\TwoFactorAuthenticatable;
  * @property string|null $lsk_number
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
- *                                   * @property string|null $public_id
+ * @property string|null $public_id
  * @property bool $active
  * @property bool $is_advocate
  * @property Carbon|null $last_login_at
  * @property string|null $avatar_url
+ * @property bool $email_reminders_enabled
+ * @property array<string, bool>|null $notification_types
  */
 #[Fillable(['name', 'email', 'password', 'lsk_number'])]
 #[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
@@ -102,6 +104,8 @@ class User extends Authenticatable implements PasskeyUser
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'two_factor_confirmed_at' => 'datetime',
+            'email_reminders_enabled' => 'boolean',
+            'notification_types' => 'array',
         ];
     }
 }
