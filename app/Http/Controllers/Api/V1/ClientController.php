@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Http\Api\ApiResponse;
 use App\Http\Api\InvalidStateException;
 use App\Http\Api\ListQuery;
@@ -16,10 +19,13 @@ use App\Models\Client;
 use App\Models\Estimate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /** Clients are visible to every role (api-contract section 2). */
 final class ClientController extends Controller
 {
+    public function __construct(private readonly AuditLogger $audit) {}
+
     /** GET /clients */
     public function index(Request $request): JsonResponse
     {
@@ -45,7 +51,12 @@ final class ClientController extends Controller
     /** POST /clients */
     public function store(SaveClientRequest $request): JsonResponse
     {
-        $client = Client::create($request->columns());
+        $client = DB::transaction(function () use ($request): Client {
+            $client = Client::create($request->columns());
+            $this->audit->record('client.created', $client, Changes::created(Tracked::client($client), Tracked::CLIENT));
+
+            return $client;
+        });
 
         return ApiResponse::item(new ClientResource($client->refresh()), 201);
     }
@@ -60,12 +71,17 @@ final class ClientController extends Controller
     public function update(SaveClientRequest $request, string $client): JsonResponse
     {
         $record = Visible::open(Client::class, $client);
-        $record->update($request->columns());
+
+        DB::transaction(function () use ($record, $request): void {
+            $before = Tracked::client($record);
+            $record->update($request->columns());
+            $this->audit->record('client.updated', $record, Changes::diff($before, Tracked::client($record), Tracked::CLIENT));
+        });
 
         return ApiResponse::item(new ClientResource($record->refresh()));
     }
 
-    /** DELETE /clients/{client}: a client with matters is kept (409). */
+    /** DELETE /clients/{client}: a client with matters or estimates is kept (409). */
     public function destroy(string $client): JsonResponse
     {
         $record = Visible::open(Client::class, $client);
@@ -78,7 +94,10 @@ final class ClientController extends Controller
             throw new InvalidStateException('This client has estimates and cannot be deleted.', 'has_estimates');
         }
 
-        $record->delete();
+        DB::transaction(function () use ($record): void {
+            $this->audit->record('client.deleted', $record);
+            $record->delete();
+        });
 
         return ApiResponse::noContent();
     }
