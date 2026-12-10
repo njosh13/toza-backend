@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\BillController;
 use App\Http\Controllers\Api\V1\CalculationController;
@@ -10,6 +11,7 @@ use App\Http\Controllers\Api\V1\EngagementLetterController;
 use App\Http\Controllers\Api\V1\EstimateController;
 use App\Http\Controllers\Api\V1\FirmController;
 use App\Http\Controllers\Api\V1\MatterController;
+use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\PaymentController;
 use App\Http\Controllers\Api\V1\UserController;
@@ -33,6 +35,14 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::post('/auth/logout', [AuthController::class, 'logout']);
     Route::get('/auth/me', [AuthController::class, 'me']);
     Route::patch('/auth/me', [AuthController::class, 'update']);
+
+        Route::get('/notifications', [NotificationController::class, 'index']);
+    Route::post('/notifications/read-all', [NotificationController::class, 'readAll']);
+    Route::post('/notifications/{notification}/read', [NotificationController::class, 'read']);
+    Route::get('/notification-preferences', [NotificationController::class, 'preferences']);
+    Route::put('/notification-preferences', [NotificationController::class, 'updatePreferences']);
+
+    Route::get('/audit-logs', [AuditLogController::class, 'index']);
 
     Route::get('/users', [UserController::class, 'index']);
     Route::post('/users', [UserController::class, 'store']);
@@ -95,6 +105,7 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::post('/bills/{bill}/agree', [BillController::class, 'agree']);
     Route::post('/bills/{bill}/dispute', [BillController::class, 'dispute']);
     Route::post('/bills/{bill}/revise', [BillController::class, 'revise']);
+    Route::get('/bills/{bill}/events', [AuditLogController::class, 'billEvents']);
     Route::get('/bills/{bill}/interest', [BillController::class, 'interest']);
     Route::post('/bills/{bill}/interest-claim', [BillController::class, 'claimInterest']);
     Route::post('/bills/{bill}/payments', [PaymentController::class, 'store']);
