@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use App\Models\UserNotification;
 
 /**
  * The contract's user (api-contract section 2). `role` is the user's role in
@@ -52,8 +53,7 @@ final class UserResource extends JsonResource
         ];
 
         if ($this->withUnreadCount) {
-            // Filled in by Phase 7 (notifications).
-            $data['unread_notifications_count'] = 0;
+            $data['unread_notifications_count'] = UserNotification::query()->where('user_id', $user->id)->whereNull('read_at')->count();
         }
 
         return $data;
