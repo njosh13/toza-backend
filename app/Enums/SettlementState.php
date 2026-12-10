@@ -4,54 +4,21 @@ declare(strict_types=1);
 
 namespace App\Enums;
 
-/** The bill lifecycle (api-contract sections 3 and 8). Settlement (paid or not) is derived, never stored. */
+/** Derived from payments and write-offs (api-contract section 3). A bill before issue has none. */
 enum SettlementState: string
 {
-    case Draft = 'draft';
-    case Reviewed = 'reviewed';
-    case Issued = 'issued';
-    case Agreed = 'agreed';
-    case Disputed = 'disputed';
-    case Taxed = 'taxed';
-    case Superseded = 'superseded';
+    case Unpaid = 'unpaid';
+    case PartPaid = 'part_paid';
+    case Paid = 'paid';
+    case WrittenOff = 'written_off';
 
-    /**
-     * The state machine's own actions. `revise`, `record_payment`, `write_off` and `claim_interest` depend on more than the
-     * status, so the model adds them.
-     *
-     * @return list<string>
-     */
-    public function allowedActions(): array
+    /** Balance, paid and written off, all in cents. A write-off that clears the balance is `written_off`; a partial one shows `part_paid`. */
+    public static function of(int $balance, int $paid, int $writtenOff): self
     {
-        return match ($this) {
-            self::Draft => ['edit', 'delete', 'review'],
-            self::Reviewed => ['return_to_draft', 'issue'],
-            self::Issued => ['agree', 'dispute'],
-            self::Disputed => ['agree', 'tax'],
-            self::Agreed, self::Taxed, self::Superseded => [],
-        };
-    }
+        if ($balance > 0) {
+            return $paid + $writtenOff > 0 ? self::PartPaid : self::Unpaid;
+        }
 
-    public function allows(string $action): bool
-    {
-        return in_array($action, $this->allowedActions(), true);
-    }
-
-    /** Issued bills whose money is owed: they carry a balance, accept payments and accrue interest. */
-    public function isPayable(): bool
-    {
-        return in_array($this, [self::Issued, self::Agreed, self::Disputed, self::Taxed], true);
-    }
-
-    /** A bill that can be replaced by a revision. */
-    public function isRevisable(): bool
-    {
-        return in_array($this, [self::Issued, self::Agreed, self::Disputed], true);
-    }
-
-    /** Past review: the Rule 22 election looks at these. */
-    public function pastReview(): bool
-    {
-        return $this->isPayable() || $this === self::Reviewed;
+        return $writtenOff > 0 ? self::WrittenOff : self::Paid;
     }
 }
