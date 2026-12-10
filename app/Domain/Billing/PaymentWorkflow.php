@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace App\Domain\Billing;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Notifications\NotificationType;
+use App\Domain\Notifications\Notifier;
+use App\Domain\Notifications\Recipients;
 use App\Domain\Numbering\DocumentKind;
 use App\Domain\Numbering\DocumentNumberer;
 use App\Enums\PaymentMethod;
 use App\Http\Api\InvalidStateException;
 use App\Models\Bill;
+use App\Models\Firm;
 use App\Models\Payment;
 use App\Models\User;
 use App\Models\WriteOff;
@@ -22,7 +28,13 @@ use Illuminate\Validation\ValidationException;
  */
 final class PaymentWorkflow
 {
-    public function __construct(private readonly DocumentNumberer $numbers, private readonly BillWorkflow $bills) {}
+    public function __construct(
+        private readonly DocumentNumberer $numbers,
+        private readonly BillWorkflow $bills,
+        private readonly AuditLogger $audit,
+        private readonly Notifier $notifier,
+        private readonly Recipients $recipients,
+    ) {}
 
     /** Part-payments are allowed; paying more than the balance is rejected (422 on `amount`). */
     public function record(Bill $bill, User $user, int $amount, string $paidOn, PaymentMethod $method, ?string $reference): Payment
@@ -32,7 +44,7 @@ final class PaymentWorkflow
             $this->bills->assertAllowed($bill, 'record_payment');
             $this->assertWithinBalance($bill, $amount);
 
-            return Payment::create([
+            $payment = Payment::create([
                 'bill_id' => $bill->id,
                 'client_id' => $bill->client_id,
                 'matter_id' => $bill->matter_id,
@@ -44,6 +56,26 @@ final class PaymentWorkflow
                 'reference' => $reference !== null && trim($reference) !== '' ? trim($reference) : null,
                 'recorded_by' => $user->id,
             ]);
+
+            $this->audit->record('payment.recorded', $payment, [
+                Changes::make('amount', 'Amount', 'money', null, $amount),
+                Changes::make('paid_on', 'Paid on', 'date', null, $paidOn),
+                Changes::make('method', 'Method', 'enum', null, $method->value),
+                ...($payment->reference === null ? [] : [Changes::make('reference', 'Reference', 'text', null, $payment->reference)]),
+            ], actor: $user);
+
+            // The actor knows; everyone else who follows the matter hears.
+            $this->notifier->notify(
+                Firm::query()->findOrFail($bill->firm_id),
+                $this->recipients->forBill($bill, $user),
+                NotificationType::PaymentRecorded,
+                "payment:{$payment->id}",
+                'Payment of KES '.number_format($amount / 100, 2)." received on {$bill->number}",
+                "Receipt {$payment->number}, {$method->value}".($payment->reference === null ? '' : ", reference {$payment->reference}").'.',
+                ['kind' => 'bill', 'id' => $bill->id],
+            );
+
+            return $payment;
         });
     }
 
@@ -59,6 +91,9 @@ final class PaymentWorkflow
 
             $payment->update(['voided_at' => now(), 'voided_by' => $user->id, 'void_reason' => trim($reason)]);
 
+            // The field `voided` goes from Recorded to Voided; the reason is recorded.
+            $this->audit->record('payment.voided', $payment, [Changes::make('voided', 'Payment', 'status', 'Recorded', 'Voided')], $reason, $user);
+
             return $payment;
         });
     }
@@ -70,6 +105,7 @@ final class PaymentWorkflow
             $bill = $this->lock($bill);
             $this->bills->assertAllowed($bill, 'write_off');
             $this->assertWithinBalance($bill, $amount, 'write off');
+            $before = $bill->writtenOffTotal();
 
             WriteOff::create([
                 'bill_id' => $bill->id,
@@ -78,6 +114,8 @@ final class PaymentWorkflow
                 'written_off_on' => $writtenOffOn ?? OrderCalendar::make()->todayString(),
                 'recorded_by' => $user->id,
             ]);
+
+            $this->audit->record('bill.written_off', $bill, [Changes::make('written_off_total', 'Written off', 'money', $before, $before + $amount)], $reason, $user);
 
             return $bill;
         });
