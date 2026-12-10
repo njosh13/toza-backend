@@ -104,9 +104,17 @@ final class DemoSeeder extends Seeder
         Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $zawadi->id, 'title' => 'Acme Holdings Ltd v. Bora Traders — recovery of KES 5,000,000', 'reference' => 'LIT/2026/007', 'court_level' => CourtLevel::HighCourt, 'cause_number' => 'HCCC E123 of 2026', 'value_cents' => 5_000_000_00, 'opened_on' => now()->subDays(60)->toDateString()]);
         Matter::create(['client_id' => $acme->id, 'responsible_advocate_id' => $peter->id, 'title' => 'Opinion on lease renewal — Ngong Road premises', 'reference' => 'GEN/2026/031', 'court_level' => CourtLevel::None, 'opened_on' => now()->subDays(5)->toDateString()]);
 
-        $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
-        $this->estimatesAndLetters($firm->refresh(), compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina'));
-        $this->billsAndPayments($firm, compact('wanjiru', 'peter', 'amina', 'zawadi'));
+                // Workflow steps without an explicit user (a client accepting an estimate, a letter being signed) are audited
+        // against whoever is signed in, so the history reads as the senior partner's work rather than as anonymous.
+        auth()->setUser($peter);
+
+        try {
+            $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
+            $this->estimatesAndLetters($firm->refresh(), compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina'));
+            $this->billsAndPayments($firm, compact('wanjiru', 'peter', 'amina', 'zawadi'));
+        } finally {
+            auth()->forgetGuards();
+        }
     }
 
     /**
