@@ -2,7 +2,8 @@
 
 declare(strict_types=1);
 
-use App\Domain\Billing\Models\Bill;
+use App\Models\Bill;
+use App\Models\Payment;
 use App\Enums\CourtLevel;
 use App\Enums\FirmRole;
 use App\Models\Client;
@@ -243,8 +244,10 @@ it('deletes a matter without bills (204) and refuses one with bills (409)', func
 
 it('summarises billing for a matter', function () {
     $matter = Matter::factory()->create(['firm_id' => $this->firm->id, 'client_id' => $this->client->id]);
-    Bill::factory()->create(['matter_id' => $matter->id, 'status' => 'issued', 'total_cents' => 100_000_00, 'paid_cents' => 40_000_00]);
-    Bill::factory()->create(['matter_id' => $matter->id, 'status' => 'draft', 'total_cents' => 999_00, 'paid_cents' => 0]);
+    $issued = Bill::factory()->issued()->create(['matter_id' => $matter->id, 'total_cents' => 100_000_00]);
+    Bill::factory()->create(['matter_id' => $matter->id, 'total_cents' => 999_00]);
+    Payment::create(['bill_id' => $issued->id, 'client_id' => $issued->client_id, 'matter_id' => $matter->id, 'number' => 'RCT-2026-0001', 'position' => 1, 'amount_cents' => 40_000_00, 'paid_on' => '2026-02-10', 'method' => 'mpesa']);
+    Payment::create(['bill_id' => $issued->id, 'client_id' => $issued->client_id, 'matter_id' => $matter->id, 'number' => 'RCT-2026-0002', 'position' => 2, 'amount_cents' => 5_000_00, 'paid_on' => '2026-02-11', 'method' => 'mpesa', 'voided_at' => now()]);
 
     $this->getJson("/api/v1/matters/{$matter->id}/billing-summary")->assertOk()->assertExactJson(['data' => [
         'matter_id' => $matter->id, 'estimated_total' => null, 'billed_total' => 100_000_00, 'collected_total' => 40_000_00,
