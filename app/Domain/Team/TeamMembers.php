@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Domain\Team;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Enums\FirmRole;
 use App\Models\Firm;
 use App\Models\User;
@@ -19,6 +22,8 @@ use Throwable;
  */
 final class TeamMembers
 {
+    public function __construct(private readonly AuditLogger $audit) {}
+
     /**
      * @param  array{name: string, email: string, role: string, is_advocate?: bool}  $data
      */
@@ -36,6 +41,8 @@ final class TeamMembers
             ])->save();
 
             $firm->users()->attach($user->id, ['role' => $data['role']]);
+
+            $this->audit->record('user.created', $user, Changes::created(Tracked::user($user, $data['role']), Tracked::USER), firm: $firm);
 
             return $user;
         });
@@ -57,7 +64,9 @@ final class TeamMembers
         $this->guardSelf($actor, $target, $currentRole, $newRole, $newActive);
         $this->guardLastAdmin($firm, $target, $currentRole, $newRole, $newActive);
 
-        DB::transaction(function () use ($firm, $target, $changes, $newRole, $newActive): void {
+        DB::transaction(function () use ($firm, $target, $changes, $newRole, $newActive, $currentRole): void {
+            $before = Tracked::user($target, $currentRole->value);
+
             $target->forceFill(array_filter([
                 'name' => $changes['name'] ?? null,
                 'email' => isset($changes['email']) ? mb_strtolower(trim($changes['email'])) : null,
@@ -65,6 +74,8 @@ final class TeamMembers
             ], fn ($v) => $v !== null))->forceFill(['active' => $newActive])->save();
 
             $firm->users()->updateExistingPivot($target->id, ['role' => $newRole->value]);
+
+            $this->audit->record('user.updated', $target, Changes::diff($before, Tracked::user($target, $newRole->value), Tracked::USER), firm: $firm);
         });
 
         return $target->refresh()->setAttribute('membership_role', $newRole->value);
