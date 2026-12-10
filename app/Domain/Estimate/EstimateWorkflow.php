@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Domain\Estimate;
 
+use App\Domain\Audit\AuditLogger;
+use App\Domain\Audit\Changes;
+use App\Domain\Audit\Tracked;
 use App\Domain\Calculation\FloorOverride;
 use App\Domain\Calculation\SavedCalculation;
 use App\Domain\Numbering\DocumentKind;
@@ -30,41 +33,61 @@ use Illuminate\Validation\ValidationException;
  *   declined, expired [revise]; converted, superseded: nothing.
  *
  * Saving needs a complete calculation, and the engine's answer is stored with the estimate and
- * never recalculated. Audit entries arrive with audit_logs in Phase 7.
+ * never recalculated. Every change writes an audit entry in the same transaction (api-contract section 14).
  */
 final class EstimateWorkflow
 {
     /** Default validity (open question Q21). */
     public const VALID_DAYS = 30;
 
-    public function __construct(private readonly SavedCalculation $saved, private readonly DocumentNumberer $numbers) {}
+    public function __construct(
+        private readonly SavedCalculation $saved,
+        private readonly DocumentNumberer $numbers,
+        private readonly AuditLogger $audit,
+    ) {}
 
     public function create(EstimateDraft $draft, User $author, Firm $firm): Estimate
     {
         $snapshot = $this->price($draft, $firm);
 
-        return DB::transaction(fn () => Estimate::create([
-            ...$this->columns($draft, $snapshot),
-            'number' => $this->numbers->next($firm, DocumentKind::Estimate),
-            'version' => 1,
-            'status' => EstimateStatus::Draft,
-            'created_by' => $author->id,
-        ]));
+        return DB::transaction(function () use ($draft, $snapshot, $firm, $author): Estimate {
+            $estimate = Estimate::create([
+                ...$this->columns($draft, $snapshot),
+                'number' => $this->numbers->next($firm, DocumentKind::Estimate),
+                'version' => 1,
+                'status' => EstimateStatus::Draft,
+                'created_by' => $author->id,
+            ]);
+
+            $this->audit->record('estimate.created', $estimate, Changes::created(Tracked::estimate($estimate), Tracked::ESTIMATE), actor: $author);
+
+            return $estimate;
+        });
     }
 
     /** Edit a draft: the calculation is run again and the new answer replaces the stored one. */
     public function update(Estimate $estimate, EstimateDraft $draft, Firm $firm): Estimate
     {
         $this->assertAllowed($estimate, 'edit');
-        $estimate->update($this->columns($draft, $this->price($draft, $firm)));
+        $columns = $this->columns($draft, $this->price($draft, $firm));
 
-        return $estimate;
+        return DB::transaction(function () use ($estimate, $columns): Estimate {
+            $before = Tracked::estimate($estimate);
+            $estimate->update($columns);
+            $this->audit->record('estimate.updated', $estimate, Changes::diff($before, Tracked::estimate($estimate), Tracked::ESTIMATE));
+
+            return $estimate;
+        });
     }
 
     public function delete(Estimate $estimate): void
     {
         $this->assertAllowed($estimate, 'delete');
-        $estimate->delete();
+
+        DB::transaction(function () use ($estimate): void {
+            $this->audit->record('estimate.deleted', $estimate);
+            $estimate->delete();
+        });
     }
 
     /**
@@ -78,14 +101,23 @@ final class EstimateWorkflow
         $override = $this->override($estimate, $user, $overrideReason);
         $calendar = OrderCalendar::make();
 
-        $estimate->update([
-            'status' => EstimateStatus::Sent,
-            'sent_on' => $sentOn,
-            'valid_until' => $validUntil ?? $calendar->addDays($sentOn, self::VALID_DAYS)->format('Y-m-d'),
-            ...$override,
-        ]);
+        return DB::transaction(function () use ($estimate, $user, $sentOn, $validUntil, $override, $calendar): Estimate {
+            $estimate->update([
+                'status' => EstimateStatus::Sent,
+                'sent_on' => $sentOn,
+                'valid_until' => $validUntil ?? $calendar->addDays($sentOn, self::VALID_DAYS)->format('Y-m-d'),
+                ...$override,
+            ]);
 
-        return $estimate;
+            // The Rule 3 floor override is recorded with its reason and who gave it.
+            $this->audit->record('estimate.sent', $estimate, [
+                ...Changes::status('draft', 'sent'),
+                Changes::make('sent_on', 'Sent on', 'date', null, $sentOn),
+                Changes::make('valid_until', 'Valid until', 'date', null, $estimate->valid_until->format('Y-m-d')),
+            ], $override['floor_override_reason'] ?? null, $user);
+
+            return $estimate;
+        });
     }
 
     public function accept(Estimate $estimate, string $acceptedOn): Estimate
@@ -96,22 +128,26 @@ final class EstimateWorkflow
             throw ValidationException::withMessages(['accepted_on' => ['The estimate cannot be accepted before the day it was sent.']]);
         }
 
-        $estimate->update(['status' => EstimateStatus::Accepted, 'accepted_on' => $acceptedOn]);
+        return DB::transaction(function () use ($estimate, $acceptedOn): Estimate {
+            $estimate->update(['status' => EstimateStatus::Accepted, 'accepted_on' => $acceptedOn]);
+            $this->audit->record('estimate.accepted', $estimate, [...Changes::status('sent', 'accepted'), Changes::make('accepted_on', 'Accepted on', 'date', null, $acceptedOn)]);
 
-        return $estimate;
+            return $estimate;
+        });
     }
 
     public function decline(Estimate $estimate, ?string $reason): Estimate
     {
         $this->assertAllowed($estimate, 'decline');
 
-        $estimate->update([
-            'status' => EstimateStatus::Declined,
-            'declined_on' => OrderCalendar::make()->todayString(),
-            'decline_reason' => $reason,
-        ]);
+        return DB::transaction(function () use ($estimate, $reason): Estimate {
+            $declinedOn = OrderCalendar::make()->todayString();
+            $estimate->update(['status' => EstimateStatus::Declined, 'declined_on' => $declinedOn, 'decline_reason' => $reason]);
 
-        return $estimate;
+            $this->audit->record('estimate.declined', $estimate, [...Changes::status('sent', 'declined'), Changes::make('declined_on', 'Declined on', 'date', null, $declinedOn)], $reason);
+
+            return $estimate;
+        });
     }
 
     /**
@@ -133,6 +169,8 @@ final class EstimateWorkflow
             ]);
 
             $estimate->update(['status' => EstimateStatus::Superseded]);
+
+            $this->audit->record('estimate.revised', $revision, [Changes::make('version', 'Version', 'text', "v{$estimate->version}", "v{$revision->version}")], actor: $author);
 
             return $revision;
         });
@@ -164,9 +202,21 @@ final class EstimateWorkflow
             throw ValidationException::withMessages(['matter_id' => ['That matter belongs to a different client.']]);
         }
 
-        $estimate->update(['status' => EstimateStatus::Converted, 'client_id' => $client->id, 'matter_id' => $matter->id, 'prospect' => null, 'prospect_name' => null]);
+        return DB::transaction(function () use ($estimate, $user, $client, $matter): Estimate {
+            $from = $estimate->status->value;
+            $hadClient = $estimate->client_id !== null;
+            $hadMatter = $estimate->matter_id !== null;
 
-        return $estimate;
+            $estimate->update(['status' => EstimateStatus::Converted, 'client_id' => $client->id, 'matter_id' => $matter->id, 'prospect' => null, 'prospect_name' => null]);
+
+            $this->audit->record('estimate.converted', $estimate, [
+                ...Changes::status($from, 'converted'),
+                ...($hadClient ? [] : [Changes::make('client', 'Client', 'text', null, $client->full_name)]),
+                ...($hadMatter ? [] : [Changes::make('matter', 'Matter', 'text', null, $matter->reference)]),
+            ], actor: $user);
+
+            return $estimate;
+        });
     }
 
     /**
