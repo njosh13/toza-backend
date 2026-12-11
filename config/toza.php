@@ -18,6 +18,24 @@ return [
         'directory' => trim((string) env('LOGO_DIRECTORY', 'logos'), '/'),
     ],
 
+        /*
+    |--------------------------------------------------------------------------
+    | Taxation vouchers
+    |--------------------------------------------------------------------------
+    | Scanned vouchers and receipts are kept on this private disk and served only
+    | through the API to signed-in users who can see the case. Type and size are
+    | checked from the file itself. Set VOUCHER_SCANNER=clamav (and the clamd
+    | address) to scan every upload; if clamd is then unreachable, uploads are
+    | refused (503), never let through.
+    */
+    'vouchers' => [
+        'disk' => env('VOUCHER_DISK', 'local'),
+        'directory' => trim((string) env('VOUCHER_DIRECTORY', 'vouchers'), '/'),
+        'max_kb' => (int) env('VOUCHER_MAX_KB', 5120),
+        'scanner' => env('VOUCHER_SCANNER', 'none'),
+        'clamav_address' => env('CLAMAV_ADDRESS', 'tcp://clamav:3310'),
+    ],
+
     // Seed demo firm/users/matters in production too (staging only).
     'demo_seed' => (bool) env('DEMO_SEED', false),
 
