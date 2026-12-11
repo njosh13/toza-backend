@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Models\UserNotification;
 use App\Support\OrderCalendar;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /*
@@ -118,6 +119,17 @@ it('starts a case from the disputed bill\'s saved calculation', function () {
         ->and($bill->allowedActions())->not->toContain('tax');
 
     expect(AuditLog::query()->where('action', 'taxation.created')->where('bill_id', $bill->id)->exists())->toBeTrue();
+});
+
+it('shows the court certificates on the case as their references', function () {
+    $bill = ($this->disputed)();
+    // An issued bill is locked, so the saved calculation is set underneath the model.
+    DB::table('bills')->where('id', $bill->id)->update(['litigation' => json_encode(['certificates' => ['multiple_advocates' => ['reference' => 'Ruling 12'], 'senior_counsel' => ['reference' => 'Ruling 13']]])]);
+
+    $response = ($this->start)($bill)->assertCreated();
+    assertContract($response, 'taxationResponse');
+
+    $response->assertJsonPath('data.litigation_certificates', ['multiple_advocates' => 'Ruling 12', 'senior_counsel' => 'Ruling 13']);
 });
 
 it('refuses a bill that is not disputed (409), a second case (422), a bad date (422) and the wrong roles', function () {
