@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\MatterController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\PaymentController;
+use App\Http\Controllers\Api\V1\TaxationController;
 use App\Http\Controllers\Api\V1\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -111,6 +112,22 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::post('/bills/{bill}/payments', [PaymentController::class, 'store']);
     Route::post('/bills/{bill}/write-offs', [PaymentController::class, 'writeOff']);
 
+    Route::post('/bills/{bill}/taxation', [TaxationController::class, 'store']);
+
     Route::get('/payments', [PaymentController::class, 'index']);
     Route::post('/payments/{payment}/void', [PaymentController::class, 'void']);
+
+    
+    Route::get('/taxations', [TaxationController::class, 'index']);
+    Route::get('/taxations/{taxation}', [TaxationController::class, 'show']);
+    Route::match(['put', 'patch'], '/taxations/{taxation}', [TaxationController::class, 'update']);
+    Route::patch('/taxations/{taxation}/items/{item}', [TaxationController::class, 'updateItem']);
+    Route::post('/taxations/{taxation}/decision', [TaxationController::class, 'decide']);
+    Route::post('/taxations/{taxation}/reasons-received', [TaxationController::class, 'reasonsReceived']);
+    Route::post('/taxations/{taxation}/vouchers', [TaxationController::class, 'addVoucher']);
+    Route::post('/taxations/{taxation}/certificates', [TaxationController::class, 'addCertificate']);
+    Route::patch('/objections/{objection}', [TaxationController::class, 'updateObjection']);
+    Route::delete('/vouchers/{voucher}', [TaxationController::class, 'destroyVoucher']);
+    Route::get('/vouchers/{voucher}/file', [TaxationController::class, 'voucherFile'])->name('vouchers.file')->middleware('signed:relative');
+    Route::delete('/certificates/{certificate}', [TaxationController::class, 'destroyCertificate']);
 });
