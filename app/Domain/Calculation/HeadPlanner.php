@@ -141,14 +141,27 @@ final class HeadPlanner
     private function litigation(CalculationInput $in, Plan $plan): void
     {
         $sum = $in->positive('sum_claimed');
-        $high = $in->matterType === MatterType::HighCourtLitigation;
+        $highCourt = $in->matterType === MatterType::HighCourtLitigation;
         $options = $in->litigation ?? [];
         $scale = (string) ($options['scale'] ?? 'lower');
         $costsBasis = (string) ($options['costs_basis'] ?? 'advocate_and_client');
+        $rule58 = $highCourt && ! empty($options['restrict_to_subordinate_scale']);
 
-        $plan->litigation = ['scale' => $scale, 'costs_basis' => $costsBasis];
+        // Schedule 6 prices a High Court matter; Rule 58 (and any subordinate court matter) uses Schedule 7.
+        $sch6 = $highCourt && ! $rule58;
+        $sch = $sch6 ? 6 : 7;
 
-        if ($scale === 'higher' && empty($options['higher_scale_order']['reference'] ?? null)) {
+        $plan->litigation = [
+            'scale' => $scale,
+            'costs_basis' => $costsBasis,
+            'rate_schedule' => $sch,
+            'rule_58' => $rule58,
+            'payment' => null,
+        ];
+
+        $hasOrder = ! empty($options['higher_scale_order']['reference'] ?? null);
+
+        if ($scale === 'higher' && ! $hasOrder) {
             $plan->missing('litigation.higher_scale_order');
         }
 
@@ -157,30 +170,137 @@ final class HeadPlanner
         }
 
         if ($sum !== null) {
-            // The matter's stage is not asked for, so the defended table is used (the higher of the two).
-            $plan->add($high
-                ? new PlannedLine('S6.INSTR.DEFENDED', $sum, kind: 'instruction_fee')
-                : new PlannedLine('S7.INSTR', $sum, scale: $scale === 'higher' ? 'higher' : 'lower', kind: 'instruction_fee'));
+            $payment = $sch6 ? $this->payment($options) : null;
+            $basis = $payment ?? $sum;
 
-            if ($high && ($options['getting_up_fee'] ?? true)) {
+            // The matter's stage is not asked for, so the defended table is used (the higher of the two).
+            $plan->add($sch6
+                ? new PlannedLine('S6.INSTR.DEFENDED', $basis, kind: 'instruction_fee')
+                : new PlannedLine('S7.INSTR', $basis, scale: $scale === 'higher' ? 'higher' : 'lower', kind: 'instruction_fee'));
+
+            if ($payment !== null) {
+                $plan->litigation['payment'] = ['amount' => $payment, 'sum_claimed' => $sum];
+            }
+
+            if ($sch6 && ($options['getting_up_fee'] ?? true)) {
                 $plan->add(new PlannedLine('S6.GETTING_UP', kind: 'getting_up_fee', derivesFromInstruction: true));
             }
 
-            $plan->note($high
+            $this->certificates($options, $sch6, $plan);
+
+            $plan->note($sch6
                 ? 'Priced on the defended table of Sch 6 item 1 (the stage of the suit is not asked for).'
                 : 'Priced on Sch 7 item 1.');
         }
 
-        $pending = array_filter([
-            ! empty($options['items']) ? 'attendances, drawings, perusals and other items' : null,
-            ! empty($options['certificates']['multiple_advocates']) || ! empty($options['certificates']['senior_counsel']) ? 'certificates (Rules 59, 60)' : null,
-            ! empty($options['payment_into_court']) ? 'payment into court' : null,
-            ! empty($options['restrict_to_subordinate_scale']) ? 'Rule 58' : null,
-            $high && $scale === 'higher' ? 'the higher scale (Rule 50A)' : null,
+        $this->items($options, $sch6, $plan);
+        $this->notices($options, $plan, $sch6, $rule58, $scale, $hasOrder);
+    }
+
+    /** The amount paid into court when it applies (Sch 6 proviso (v)), else null. */
+    private function payment(array $options): ?int
+    {
+        $amount = $options['payment_into_court']['amount'] ?? null;
+
+        return is_int($amount) && $amount > 0 ? $amount : null;
+    }
+
+    /** Sch 6 provisos (ii) and (iii): charged only on the court's certificate (Rules 59 and 60). */
+    private function certificates(array $options, bool $sch6, Plan $plan): void
+    {
+        $two = ! empty($options['certificates']['multiple_advocates']['reference'] ?? null);
+        $senior = ! empty($options['certificates']['senior_counsel']['reference'] ?? null);
+
+        if (! $sch6) {
+            if ($two || $senior) {
+                $plan->warn('certificate_not_applied', 'info', 'The certificates are not applied: provisos (ii) and (iii) belong to Schedule 6 instruction fees, and this matter is priced on Schedule 7.', 'Rules 59, 60');
+            }
+
+            return;
+        }
+
+        if ($two) {
+            $ref = (string) $options['certificates']['multiple_advocates']['reference'];
+            $plan->add(new PlannedLine('S6.INSTR.DEFENDED', kind: 'additional_advocate', labelSuffix: ' — certificate for more than one advocate', certificate: 'two_advocates'));
+            $plan->warn('certificate_multiple_advocates', 'info', "Certificate for more than one advocate ({$ref}): the instruction fee is doubled.", 'Sch 6 proviso (ii), Rule 59');
+        }
+
+        if ($senior) {
+            $ref = (string) $options['certificates']['senior_counsel']['reference'];
+            $plan->add(new PlannedLine('S6.INSTR.DEFENDED', kind: 'senior_counsel', labelSuffix: ' — certificate for senior counsel', certificate: 'senior_counsel'));
+            $plan->warn('certificate_senior_counsel', 'info', "Certificate for senior counsel ({$ref}): the instruction fee is increased by one-half.", 'Sch 6 proviso (iii), Rule 60');
+        }
+    }
+
+    /**
+     * Attendances, drawings, perusals, service and other items. Each kind takes one default head
+     * (the advocate confirms it); the Order's own figure is used, never a typed one, except for `other`.
+     */
+    private function items(array $options, bool $sch6, Plan $plan): void
+    {
+        $heads = $sch6
+            ? ['attendance' => 'S6.ATTEND.REGISTRAR', 'drawing' => 'S6.DRAWING.OTHER', 'perusal' => 'S6.PERUSAL', 'service' => 'S6.SERVICE.LOCAL']
+            : ['attendance' => 'S7.ATTEND.MAGISTRATE', 'drawing' => 'S7.AFFIDAVIT', 'perusal' => null, 'service' => 'S7.SERVICE.LOCAL'];
+
+        $assumed = [];
+
+        foreach (array_values(array_filter((array) ($options['items'] ?? []), 'is_array')) as $n => $item) {
+            $kind = (string) ($item['kind'] ?? 'other');
+            $quantity = max(1, (int) ($item['quantity'] ?? 1));
+            $amount = isset($item['amount']) ? (int) $item['amount'] : 0;
+            $suffix = isset($item['description']) && $item['description'] !== '' ? ' — '.$item['description'] : null;
+            $head = $heads[$kind] ?? null;
+
+            if ($head !== null) {
+                $plan->add(new PlannedLine($head, quantity: $quantity, kind: $kind, labelSuffix: $suffix));
+                $assumed[$kind] = true;
+
+                continue;
+            }
+
+            // `other`, or a kind the schedule has no head for (perusal under Schedule 7): the advocate's own amount per unit.
+            if ($amount <= 0) {
+                $plan->missing("litigation.items.{$n}");
+
+                continue;
+            }
+
+            $plan->add(new PlannedLine('', quantity: $quantity, kind: $kind, labelSuffix: $suffix, fixedCents: $amount, label: $kind === 'other' ? 'Other item' : ucfirst($kind), schedule: $sch6 ? 6 : 7));
+
+            if ($kind !== 'other') {
+                $plan->warn('flow_assumption', 'info', 'Assumed: Schedule 7 has no per-folio rate for '.$kind.'s, so the amount you entered is charged per unit. An advocate should confirm this.', 'Sch 7');
+            }
+        }
+
+        $defaults = array_filter([
+            isset($assumed['attendance']) ? ($sch6 ? 'each attendance as an attendance on the registrar (Sch 6 item 7(a))' : 'each attendance as an attendance on the magistrate (Sch 7 item 6)') : null,
+            isset($assumed['drawing']) ? ($sch6 ? 'each drawing as drawing "all other documents", per folio (Sch 6 item 4(d))' : 'each drawing as drawing and filing an affidavit (Sch 7 item 11)') : null,
+            isset($assumed['perusal']) ? 'each perusal as perusing pleadings and other documents, per folio (Sch 6 item 8(a))' : null,
+            isset($assumed['service']) ? ($sch6 ? 'each service as service within 3 km (Sch 6 item 9(a))' : 'each service as service within 3 km (Sch 7 item 10(i))') : null,
         ]);
 
-        if ($pending !== []) {
-            $plan->warn('litigation_pending', 'warning', 'Not priced yet: '.implode(', ', $pending).'. The fee shown is the instruction fee'.($high ? ' and getting-up fee' : '').' only.', 'Sch '.($high ? '6' : '7'));
+        if ($defaults !== []) {
+            $plan->warn('flow_assumption', 'info', 'Assumed: '.implode('; ', $defaults).'. An advocate should confirm these.', 'Sch '.($sch6 ? '6' : '7'));
+        }
+    }
+
+    private function notices(array $options, Plan $plan, bool $sch6, bool $rule58, string $scale, bool $hasOrder): void
+    {
+        if ($rule58) {
+            $plan->warn('rule_58', 'info', 'Rule 58: costs are restricted to the subordinate court scale, so the Schedule 7 rates are used and there is no getting-up fee.', 'Rule 58');
+        }
+
+        if ($scale === 'higher' && $hasOrder) {
+            $reference = (string) $options['higher_scale_order']['reference'];
+            $plan->warn('higher_scale_order', 'info', $sch6
+                ? "Higher scale ordered ({$reference}). Schedule 6 has higher rates only for court attendances (item 7(d)), which are not priced here, so the figures shown are unchanged. An advocate should confirm this."
+                : "Higher scale ordered ({$reference}): the Schedule 7 instruction fee uses the higher scale.", 'Rule 50A');
+        }
+
+        if (! empty($options['payment_into_court']['amount'] ?? null) && $this->payment($options) !== null && $sch6) {
+            $plan->warn('payment_into_court', 'info', 'The instruction fee is calculated on the amount paid into court, not the sum claimed. The reductions for a late or refused payment are not applied because acceptance is not asked.', 'Sch 6 proviso (v)');
+        } elseif (! empty($options['payment_into_court']['amount'] ?? null)) {
+            $plan->warn('payment_into_court', 'info', 'Payment into court is not applied: the proviso belongs to Schedule 6, and this matter is priced on Schedule 7.', 'Sch 6 proviso (v)');
         }
     }
 
