@@ -170,11 +170,17 @@ it('lets an associate see only the estimates they wrote or on their own matters'
     expect($rows->count())->toBeLessThan(Estimate::query()->count());
 });
 
-it('seeds bills in every state but taxed, with payments, a void, a write-off and an interest claim', function () {
+it('seeds bills in every state, with a taxation case decided and one open, payments, a void, a write-off and an interest claim', function () {
     ($this->as)('test@example.com');
 
     $statuses = Bill::query()->pluck('status')->map(fn ($s) => $s->value)->unique()->sort()->values()->all();
-    expect($statuses)->toBe(['agreed', 'disputed', 'draft', 'issued', 'reviewed', 'superseded']);
+    expect($statuses)->toBe(['agreed', 'disputed', 'draft', 'issued', 'reviewed', 'superseded', 'taxed']);
+
+    $cases = $this->getJson('/api/v1/taxations')->assertOk()->tap(fn ($r) => assertContract($r, 'taxationListResponse'))->json('data');
+    expect(array_column($cases, 'status'))->toContain('open', 'decided')
+        ->and(collect($cases)->flatMap(fn ($c) => $c['vouchers'])->count())->toBe(1)
+        ->and(collect($cases)->flatMap(fn ($c) => $c['objections'])->count())->toBe(2)
+        ->and(collect($cases)->flatMap(fn ($c) => $c['certificates'])->count())->toBe(1);
 
     expect(Payment::query()->whereNotNull('voided_at')->count())->toBe(1)
         ->and(WriteOff::query()->count())->toBeGreaterThanOrEqual(1)
