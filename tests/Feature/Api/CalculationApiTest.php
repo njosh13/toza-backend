@@ -386,11 +386,90 @@ describe('litigation (Schedules 6 and 7)', function () {
         expect($data['missing_inputs'])->toBe(['inputs.sum_claimed'])->and($data['litigation']['party_and_party_fee'])->toBeNull();
     });
 
-    it('says plainly what it has not priced yet', function () use ($suit) {
-        $data = $this->postJson('/api/v1/estimates/calculate', $suit(['items' => [['kind' => 'drawing', 'quantity' => 12]], 'payment_into_court' => ['amount' => 50_000_000]]))->assertOk()->json('data');
+    it('prices items on one default head per kind, and says which defaults it chose', function () use ($suit) {
+        // Instruction 200,000 + drawing 12 folios x 180 + perusal 10 x 50 + 2 attendances x 1,000 + service 1,400 + other 2 x 750.
+        $response = $this->postJson('/api/v1/estimates/calculate', $suit(['costs_basis' => 'party_and_party', 'getting_up_fee' => false, 'items' => [
+            ['kind' => 'drawing', 'quantity' => 12, 'description' => 'Defence'],
+            ['kind' => 'perusal', 'quantity' => 10],
+            ['kind' => 'attendance', 'quantity' => 2],
+            ['kind' => 'service', 'quantity' => 1],
+            ['kind' => 'other', 'quantity' => 2, 'amount' => 750_00, 'description' => 'Courier'],
+        ]]))->assertOk();
+        assertContract($response, 'calculationResponse');
+        $data = $response->json('data');
 
-        $warning = collect($data['warnings'])->firstWhere('code', 'litigation_pending');
-        expect($warning['severity'])->toBe('warning')->and($warning['message'])->toContain('drawings')->toContain('payment into court');
+        expect(array_column($data['lines'], 'kind'))->toBe(['instruction_fee', 'drawing', 'perusal', 'attendance', 'service', 'other'])
+            ->and(line_amounts($data))->toBe([200_000_00, 2_160_00, 500_00, 2_000_00, 1_400_00, 1_500_00])
+            ->and($data['subtotal'])->toBe(207_560_00)
+            ->and($data['litigation']['party_and_party_fee'])->toBe(207_560_00)
+            ->and($data['lines'][1]['description'])->toContain('Defence');
+
+        $codes = array_column($data['warnings'], 'code');
+        expect($codes)->toContain('flow_assumption')->not->toContain('litigation_pending');
+    });
+
+    it('asks for an amount on an other item, and charges the uplift on the items too', function () use ($suit) {
+        $data = $this->postJson('/api/v1/estimates/calculate', $suit(['getting_up_fee' => false, 'items' => [['kind' => 'attendance', 'quantity' => 1], ['kind' => 'other', 'quantity' => 1]]]))->assertOk()->json('data');
+        expect($data['complete'])->toBeFalse()->and($data['missing_inputs'])->toBe(['litigation.items.1']);
+
+        $priced = $this->postJson('/api/v1/estimates/calculate', $suit(['getting_up_fee' => false, 'items' => [['kind' => 'attendance', 'quantity' => 1]]]))->assertOk()->json('data');
+        // Party and party 201,000; the 50% uplift is 100,500.
+        expect($priced['litigation']['party_and_party_fee'])->toBe(201_000_00)->and($priced['subtotal'])->toBe(301_500_00);
+    });
+
+    it('prices the certificates on their own lines', function () use ($suit) {
+        $certificates = fn (array $c) => $this->postJson('/api/v1/estimates/calculate', $suit(['costs_basis' => 'party_and_party', 'certificates' => $c]))->assertOk()->json('data');
+
+        // Instruction 200,000; getting up 66,667. A second advocate adds 200,000; senior counsel adds one-half of what stands.
+        $two = $certificates(['multiple_advocates' => ['reference' => 'Ruling 12']]);
+        expect(array_column($two['lines'], 'kind'))->toBe(['instruction_fee', 'getting_up_fee', 'additional_advocate'])
+            ->and($two['subtotal'])->toBe(466_667_00)
+            ->and(array_column($two['warnings'], 'code'))->toContain('certificate_multiple_advocates');
+
+        $senior = $certificates(['senior_counsel' => ['reference' => 'Ruling 13']]);
+        expect($senior['subtotal'])->toBe(366_667_00)->and(array_column($senior['warnings'], 'code'))->toContain('certificate_senior_counsel');
+
+        $both = $certificates(['multiple_advocates' => ['reference' => 'Ruling 12'], 'senior_counsel' => ['reference' => 'Ruling 13']]);
+        expect(line_amounts($both))->toBe([200_000_00, 66_667_00, 200_000_00, 200_000_00])->and($both['subtotal'])->toBe(666_667_00);
+    });
+
+    it('prices the instruction fee on the amount paid into court and shows both fees', function () use ($suit) {
+        // Sum 5,000,000: instruction 200,000. Paid in 2,000,000: 120,000 + 2% of 1,000,000 = 140,000; getting up 46,667.
+        $response = $this->postJson('/api/v1/estimates/calculate', $suit(['costs_basis' => 'party_and_party', 'payment_into_court' => ['amount' => 200_000_000]]))->assertOk();
+        assertContract($response, 'calculationResponse');
+        $data = $response->json('data');
+
+        expect(line_amounts($data))->toBe([140_000_00, 46_667_00])
+            ->and($data['litigation']['payment_into_court'])->toBe(['amount' => 200_000_000, 'instruction_fee_on_sum_claimed' => 200_000_00, 'instruction_fee_on_payment' => 140_000_00])
+            ->and(array_column($data['warnings'], 'code'))->toContain('payment_into_court');
+    });
+
+    it('restricts a High Court matter to the subordinate scale under Rule 58', function () {
+        $data = $this->postJson('/api/v1/estimates/calculate', calc(['matter_type' => 'high_court_litigation', 'inputs' => ['sum_claimed' => 100_000_000], 'litigation' => ['costs_basis' => 'party_and_party', 'restrict_to_subordinate_scale' => true]]))->assertOk()->json('data');
+
+        expect(line_amounts($data))->toBe([65_000_00])
+            ->and($data['litigation'])->toMatchArray(['court_level' => 'high_court', 'rate_schedule' => 7, 'rule_58_restricted' => true])
+            ->and(array_column($data['warnings'], 'code'))->toContain('rule_58');
+    });
+
+    it('does not apply Schedule 6 provisos to a Schedule 7 matter', function () {
+        $data = $this->postJson('/api/v1/estimates/calculate', calc(['matter_type' => 'subordinate_court_litigation', 'inputs' => ['sum_claimed' => 100_000_000], 'litigation' => [
+            'costs_basis' => 'party_and_party',
+            'certificates' => ['senior_counsel' => ['reference' => 'R1']],
+            'payment_into_court' => ['amount' => 50_000_000],
+            'items' => [['kind' => 'perusal', 'quantity' => 3, 'amount' => 100_00]],
+        ]]))->assertOk()->json('data');
+
+        // Instruction 65,000 + three perusals at the amount entered (Schedule 7 has no per-folio rate).
+        expect($data['subtotal'])->toBe(65_300_00)
+            ->and($data['litigation']['payment_into_court'])->toBeNull()
+            ->and(array_column($data['warnings'], 'code'))->toContain('certificate_not_applied', 'payment_into_court');
+    });
+
+    it('takes the Rule 3 minimum from the party and party total', function () use ($suit) {
+        $data = $this->postJson('/api/v1/estimates/calculate', $suit())->assertOk()->json('data');
+
+        expect($data['subtotal'])->toBe(400_001_00)->and($data['minimum_permitted'])->toBe(266_667_00);
     });
 
     it('answers 422 for malformed litigation values', function () use ($suit) {
@@ -398,6 +477,7 @@ describe('litigation (Schedules 6 and 7)', function () {
         $this->postJson('/api/v1/estimates/calculate', $suit(['items' => [['kind' => 'nonsense', 'quantity' => 1]]]))->assertJsonValidationErrors(['litigation.items.0.kind']);
         $this->postJson('/api/v1/estimates/calculate', $suit(['items' => [['kind' => 'drawing', 'quantity' => 0]]]))->assertJsonValidationErrors(['litigation.items.0.quantity']);
         $this->postJson('/api/v1/estimates/calculate', $suit(['items' => [['kind' => 'other', 'quantity' => 1, 'amount' => -5]]]))->assertJsonValidationErrors(['litigation.items.0.amount']);
+        $this->postJson('/api/v1/estimates/calculate', $suit(['certificates' => ['senior_counsel' => ['note' => 'x']]]))->assertJsonValidationErrors(['litigation.certificates.senior_counsel.reference']);
     });
 });
 
