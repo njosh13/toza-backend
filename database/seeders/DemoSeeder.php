@@ -142,6 +142,7 @@ final class DemoSeeder extends Seeder
                 hourly: $extra['hourly'] ?? null,
                 clientId: $client?->id,
                 taxFlags: ['is_vat_exempt' => false, 'is_withholding_agent' => false],
+                litigation: $extra['litigation'] ?? null,
             );
 
             return $workflow->create(new EstimateDraft($input, $client?->id, $prospect, $matter?->id, $notes), $author, $firm);
@@ -156,6 +157,15 @@ final class DemoSeeder extends Seeder
         $letters->issue($letter, $day(14));
         $letters->sign($letter, $day(12));
 
+        // A draft litigation estimate for the suit: items on the default heads, a certificate and a payment into court.
+        $make($u['amina'], MatterType::HighCourtLitigation, ['sum_claimed' => 5_000_000_00], $c['acme'], $matter('LIT/2026/007'), [
+            'litigation' => [
+                'costs_basis' => 'party_and_party',
+                'items' => [['kind' => 'drawing', 'quantity' => 14, 'description' => 'Plaint'], ['kind' => 'attendance', 'quantity' => 3]],
+                'certificates' => ['multiple_advocates' => ['reference' => 'Ruling of 12 March 2026']],
+                'payment_into_court' => ['amount' => 2_000_000_00],
+            ],
+        ], notes: 'Defended suit: two advocates certified, KES 2,000,000 paid into court.');
         // Sent, with an issued letter: the lease.
         $lease = $matter('LEASE/2026/009');
         $sent = $make($u['peter'], MatterType::Lease, ['annual_rent' => 4_800_000_00], $c['acme'], $lease);
