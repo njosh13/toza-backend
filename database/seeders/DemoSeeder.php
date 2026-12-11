@@ -12,6 +12,7 @@ use App\Domain\Calculation\CalculationInput;
 use App\Domain\Estimate\EngagementLetterWorkflow;
 use App\Domain\Estimate\EstimateDraft;
 use App\Domain\Estimate\EstimateWorkflow;
+use App\Domain\Taxation\TaxationWorkflow;
 use App\Enums\CourtLevel;
 use App\Enums\FirmRole;
 use App\Enums\Forum;
@@ -27,6 +28,7 @@ use App\Tenancy\CurrentFirm;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Seeder;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 
 /**
@@ -262,10 +264,28 @@ final class DemoSeeder extends Seeder
         $suit = $make($u['zawadi'], $matter('LIT/2026/007'), MatterType::HighCourtLitigation, ['sum_claimed' => 5_000_000_00], disbursements: [['description' => 'Court filing fees', 'amount' => 20_000_00]]);
         $issue($suit, $u['wanjiru'], 70);
         $at(40, fn () => $bills->dispute($suit->refresh(), now()->toDateString(), 'The client says the instruction fee was agreed at a lower figure.', now()->toDateString()));
+    
+        // Taxed: the suit's case was decided 12 days ago with part of the first fee taken off, and the Rule 11 objection filed.
+        $taxation = app(TaxationWorkflow::class);
+        $case = $at(40, fn () => $taxation->start($suit->refresh(), $u['wanjiru'], ['applied_for_on' => now()->toDateString(), 'taxing_officer' => 'Hon. Deputy Registrar Mwangi']));
+        $first = $case->items()->where('kind', 'fee')->orderByDesc('claimed_cents')->firstOrFail();
+        $at(15, fn () => $taxation->updateItem($case, $first, $u['wanjiru'], ['taxed_off' => intdiv($first->claimed_cents, 10), 'reason' => 'Reduced: the matter did not call for the higher scale.']));
+        $at(12, fn () => $taxation->decide($case->refresh(), $u['wanjiru'], ['decision_on' => now()->toDateString(), 'costs_of_taxation' => 3_000_00]));
+        $at(8, fn () => $taxation->reasonsReceived($case->refresh(), $u['wanjiru'], now()->toDateString()));
+        $at(3, fn () => $taxation->updateObjection($case->objections()->where('type', 'to_decision')->firstOrFail(), $u['wanjiru'], ['filed_on' => now()->toDateString(), 'outcome' => 'pending', 'notes' => 'Objection filed at the High Court registry.']));
+        $at(3, fn () => $taxation->addCertificate($case->refresh(), $u['wanjiru'], ['type' => 'change_of_advocates_62A', 'details' => ['previous_advocate' => 'Kamau & Associates', 'change_date' => now()->subDays(90)->toDateString(), 'notes' => 'Took over the file after the first mention.']]));
 
-        // Issued 10 days ago, unpaid, still inside the one month of Rule 6: the lease.
-        $lease = $make($u['peter'], $matter('LEASE/2026/009'), MatterType::Lease, ['annual_rent' => 4_800_000_00]);
+        $lease = $make($u['peter'], $matter('LEASE/2026/009'), MatterType::Lease, ['annual_rent' => 4_800_000_00], disbursements: [['description' => 'Stamp duty on the lease', 'amount' => 48_000_00]]);
         $issue($lease, $u['peter'], 10);
+
+        // Disputed, taxation open: a voucher is still to be filed for the stamp duty.
+        $at(6, fn () => $bills->dispute($lease->refresh(), now()->toDateString(), 'The client questions the stamp duty paid.', null));
+        $openCase = $at(5, fn () => $taxation->start($lease->refresh(), $u['peter'], ['applied_for_on' => now()->toDateString(), 'costs_order_on' => now()->subDays(30)->toDateString()]));
+        $png = tempnam(sys_get_temp_dir(), 'voucher');
+        file_put_contents($png, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='));
+        $taxation->addVoucher($openCase, $u['peter'], new UploadedFile($png, 'stamp-duty-receipt.png', 'image/png', null, true), $openCase->items()->where('kind', 'disbursement')->value('id'), 'KRA stamp duty receipt');
+        @unlink($png);
+
 
         // Agreed expressly and paid in full: the incorporation.
         $corp = $make($u['amina'], $matter('CORP/2026/004'), MatterType::CompanyFormation, ['nominal_capital' => 1_000_000_00], disbursements: [['description' => 'Name search and reservation', 'amount' => 1_000_00]]);
