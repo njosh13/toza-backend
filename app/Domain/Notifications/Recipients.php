@@ -8,6 +8,7 @@ use App\Enums\FirmRole;
 use App\Models\Bill;
 use App\Models\Estimate;
 use App\Models\Matter;
+use App\Models\Taxation;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -29,6 +30,14 @@ final class Recipients
     public function forEstimate(Estimate $estimate, ?User $actor = null): Collection
     {
         return $this->resolve($estimate->firm_id, $this->matter($estimate->matter_id), $estimate->created_by, $actor);
+    }
+
+    /** @return Collection<int, User> */
+    public function forTaxation(Taxation $taxation, ?User $actor = null): Collection
+    {
+        $createdBy = Bill::withoutGlobalScopes()->whereKey($taxation->bill_id)->value('created_by');
+
+        return $this->resolve($taxation->firm_id, $this->matter($taxation->matter_id), $createdBy === null ? null : (int) $createdBy, $actor);
     }
 
     /** @return Collection<int, User> */
