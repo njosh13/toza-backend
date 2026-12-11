@@ -43,7 +43,7 @@ final class ScaleCalculator
         $litigation = $plan->litigation !== null;
         $costBasis = $litigation ? CostBasis::PartyParty : CostBasis::from($firm->default_cost_basis);
 
-        $items = AroItem::query()->whereBelongsTo($version, 'version')->whereIn('code', array_unique(array_map(fn (PlannedLine $l) => $l->itemCode, $plan->lines)))->get()->keyBy('code');
+        $items = AroItem::query()->whereBelongsTo($version, 'version')->whereIn('code', array_values(array_filter(array_unique(array_map(fn (PlannedLine $l) => $l->itemCode, $plan->lines)))))->get()->keyBy('code');
         $modifiers = AroModifier::query()->whereBelongsTo($version, 'version')->whereIn('code', $this->allModifierCodes($plan, $adjustments))->get()->keyBy('code');
 
         /** @var array<int, list<string>> $extra */
@@ -53,6 +53,14 @@ final class ScaleCalculator
 
         $price = function (int $i) use ($plan, $version, $costBasis, &$extra, &$amounts, $firm): Computed {
             $line = $plan->lines[$i];
+
+            if ($line->fixedCents !== null) {
+                return $this->fixed($line);
+            }
+
+            if ($line->certificate !== null) {
+                return $this->certificate($plan, $i, $version, $firm, $costBasis);
+            }
 
             return $this->price($line, $version, [...$line->modifierCodes, ...($extra[$i] ?? [])], $amounts, $costBasis, $line->derivesFromInstruction ? $this->instructionFee($plan, $i, $version, $firm, $costBasis) : null);
         };
@@ -65,22 +73,21 @@ final class ScaleCalculator
         $lines = [];
         foreach ($plan->lines as $i => $line) {
             $computed = $price($i);
-            /** @var AroItem $item */
-            $item = $items[$line->itemCode];
+            $item = $items[$line->itemCode] ?? null;
 
             $lines[] = [
-                'schedule' => $item->schedule,
-                'description' => $item->label.($line->labelSuffix ?? ''),
+                'schedule' => $line->schedule ?? $item?->schedule,
+                'description' => ($line->label ?? $item?->label).($line->labelSuffix ?? ''),
                 'basis' => implode('; ', array_map(fn (array $s) => $s['description'], $computed->toArray()['steps'])),
                 'rate' => null,
                 'base_amount' => $line->basisCents,
                 'amount' => LineRounding::cents($computed->amount->getMinorAmount()->toInt(), $firm),
                 'kind' => $line->kind,
                 'running' => null,
-                'rule_references' => array_values(array_unique([
-                    $item->rule_reference,
+                'rule_references' => $line->fixedCents !== null ? [] : array_values(array_unique(array_filter([
+                    $line->certificate === null ? $item?->rule_reference : ($line->certificate === 'two_advocates' ? 'Sch 6 proviso (ii)' : 'Sch 6 proviso (iii)'),
                     ...array_map(fn (string $code) => $modifiers[$code]->rule_reference ?? null, $line->modifierCodes),
-                ])),
+                ]))),
             ];
         }
 
@@ -182,7 +189,7 @@ final class ScaleCalculator
             unset($line);
         }
 
-        return new ScaleResult($lines, $results, $subtotal, $missing, $partyAndParty, $advocateAndClient);
+        return new ScaleResult($lines, $results, $subtotal, $missing, $partyAndParty, $advocateAndClient, $litigation ? $this->payment($plan, $version, $firm, $costBasis) : null);
     }
 
     /**
@@ -208,6 +215,68 @@ final class ScaleCalculator
         } catch (InvalidArgumentException $e) {
             throw new CalculationException($e->getMessage(), previous: $e);
         }
+    }
+
+    /** An `other` item: the advocate's amount per unit, times the quantity. */
+    private function fixed(PlannedLine $line): Computed
+    {
+        $quantity = max(1, (int) $line->quantity);
+
+        return Computed::zero()->add(
+            'Advocate-stated',
+            $quantity === 1 ? 'amount entered by the advocate' : sprintf('amount entered by the advocate × %d', $quantity),
+            Money::ofMinor((int) $line->fixedCents * $quantity, 'KES'),
+        );
+    }
+
+    /**
+     * Sch 6 provisos (ii) and (iii), shown as their own lines: a second advocate adds one more instruction fee;
+     * senior counsel adds one-half of the fee as it stands (so, with both, one-half of the doubled fee).
+     */
+    private function certificate(Plan $plan, int $index, AroVersion $version, Firm $firm, CostBasis $costBasis): Computed
+    {
+        $instruction = $this->instructionFee($plan, $index, $version, $firm, $costBasis);
+        $line = $plan->lines[$index];
+
+        if ($line->certificate === 'two_advocates') {
+            return Computed::zero()->add('Sch 6 proviso (ii)', 'a second advocate: one more instruction fee', $instruction);
+        }
+
+        $doubled = array_filter($plan->lines, fn (PlannedLine $l) => $l->certificate === 'two_advocates') !== [];
+        $base = $doubled ? $instruction->multipliedBy(2) : $instruction;
+
+        return Computed::zero()->add('Sch 6 proviso (iii)', 'senior counsel: one-half more', $base->multipliedBy('0.5', RoundingMode::HalfUp));
+    }
+
+    /**
+     * The instruction fee both ways when money was paid into court (Sch 6 proviso (v)).
+     *
+     * @return array{amount: int, instruction_fee_on_sum_claimed: int, instruction_fee_on_payment: int}|null
+     */
+    private function payment(Plan $plan, AroVersion $version, Firm $firm, CostBasis $costBasis): ?array
+    {
+        $payment = $plan->litigation['payment'] ?? null;
+
+        if ($payment === null) {
+            return null;
+        }
+
+        foreach ($plan->lines as $line) {
+            if ($line->kind !== 'instruction_fee') {
+                continue;
+            }
+
+            $onSum = new PlannedLine($line->itemCode, $payment['sum_claimed'], scale: $line->scale, kind: 'instruction_fee');
+            $fee = fn (PlannedLine $l) => LineRounding::cents($this->price($l, $version, [], [], $costBasis, null)->amount->getMinorAmount()->toInt(), $firm);
+
+            return [
+                'amount' => $payment['amount'],
+                'instruction_fee_on_sum_claimed' => $fee($onSum),
+                'instruction_fee_on_payment' => $fee($line),
+            ];
+        }
+
+        return null;
     }
 
     /** One-third getting-up fees are priced on the instruction fee line above them, before the user's adjustments. */
@@ -262,7 +331,7 @@ final class ScaleCalculator
         $targets = [];
 
         foreach ($plan->lines as $i => $line) {
-            if ($line->derivesFromInstruction) {
+            if ($line->derivesFromInstruction || $line->certificate !== null || $line->fixedCents !== null) {
                 continue;
             }
 
