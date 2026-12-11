@@ -17,6 +17,9 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
+use App\Domain\Taxation\Scanning\ClamAvScanner;
+use App\Domain\Taxation\Scanning\NullScanner;
+use App\Domain\Taxation\Scanning\VoucherScanner;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -26,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(CurrentFirm::class);
+        $this->app->bind(VoucherScanner::class, fn () => config('toza.vouchers.scanner') === 'clamav'
+            ? new ClamAvScanner((string) config('toza.vouchers.clamav_address'))
+            : new NullScanner);
     }
 
     /**
