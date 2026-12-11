@@ -54,7 +54,8 @@ final class ContractCalculator
         $missing = $this->missing($in, $plan, $scale);
         $complete = $missing === [];
 
-        $scaleFee = $scale->isEmpty() || $plan->missing !== [] ? null : $scale->subtotal;
+        // Rule 3: in litigation the minimum is the party and party total, not the advocate and client figure.
+        $scaleFee = $scale->isEmpty() || $plan->missing !== [] ? null : ($scale->partyAndPartyFee ?? $scale->subtotal);
         $minimum = $schedule === 5 || $scaleFee === null ? 0 : $scaleFee;
 
         $lines = [];
@@ -331,17 +332,17 @@ final class ContractCalculator
         }
 
         $high = $in->matterType === MatterType::HighCourtLitigation;
-        $options = $plan->litigation ?? ['scale' => 'lower', 'costs_basis' => 'advocate_and_client'];
+        $options = $plan->litigation ?? ['scale' => 'lower', 'costs_basis' => 'advocate_and_client', 'rate_schedule' => $high ? 6 : 7, 'rule_58' => false];
 
         return [
             'court_level' => $high ? 'high_court' : 'subordinate_court',
-            'rate_schedule' => $high ? 6 : 7,
+            'rate_schedule' => $options['rate_schedule'],
             'scale' => $options['scale'],
             'costs_basis' => $options['costs_basis'],
             'party_and_party_fee' => $priced ? $scale->partyAndPartyFee : null,
             'advocate_and_client_fee' => $priced ? $scale->advocateAndClientFee : null,
-            'rule_58_restricted' => false,
-            'payment_into_court' => null,
+            'rule_58_restricted' => $options['rule_58'],
+            'payment_into_court' => $priced ? $scale->payment : null,
         ];
     }
 
