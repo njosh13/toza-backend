@@ -69,8 +69,8 @@ final class TaxationResource extends JsonResource
             'vat_rate' => $figures['vat_rate'],
             'adjustments' => array_values($snapshot['adjustments'] ?? []),
             'litigation_certificates' => [
-                'multiple_advocates' => $litigation['multiple_advocates'] ?? null,
-                'senior_counsel' => $litigation['senior_counsel'] ?? null,
+                'multiple_advocates' => $litigation['multiple_advocates']['reference'] ?? null,
+                'senior_counsel' => $litigation['senior_counsel']['reference'] ?? null,
             ],
             'fees_claimed' => $figures['fees_claimed'],
             'fees_taxed_off' => $figures['fees_taxed_off'],
