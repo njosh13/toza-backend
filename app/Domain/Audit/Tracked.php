@@ -10,6 +10,7 @@ use App\Models\EngagementLetter;
 use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
+use App\Models\Taxation;
 use App\Models\User;
 use BackedEnum;
 use DateTimeInterface;
@@ -34,6 +35,16 @@ final class Tracked
     public const ESTIMATE = self::WORK;
 
     public const BILL = [...self::WORK, 'disbursements_total' => ['Disbursements', 'money']];
+
+        public const TAXATION = [
+        'applied_for_on' => ['Applied for on', 'date'],
+        'costs_order_on' => ['Costs order on', 'date'],
+        'taxing_officer' => ['Taxing officer', 'text'],
+        'decision_on' => ['Decision on', 'date'],
+        'reasons_received_on' => ['Reasons received on', 'date'],
+        'costs_of_taxation' => ['Costs of taxation', 'money'],
+        'notes' => ['Notes', 'text'],
+    ];
 
     public const LETTER = ['scope' => ['Scope', 'text']];
 
@@ -109,6 +120,20 @@ final class Tracked
             'subtotal' => $b->subtotal_cents,
             'total' => $b->total_cents,
             'disbursements_total' => $b->disbursements_cents,
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    public static function taxation(Taxation $t): array
+    {
+        return self::norm([
+            'applied_for_on' => $t->applied_for_on,
+            'costs_order_on' => $t->costs_order_on,
+            'taxing_officer' => $t->taxing_officer,
+            'decision_on' => $t->decision_on,
+            'reasons_received_on' => $t->reasons_received_on,
+            'costs_of_taxation' => $t->costs_of_taxation_cents,
+            'notes' => $t->notes,
         ]);
     }
 
