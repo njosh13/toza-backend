@@ -6,11 +6,14 @@ namespace App\Domain\Notifications;
 
 use App\Domain\Billing\BillSql;
 use App\Domain\Billing\InterestCalculator;
+use App\Domain\Taxation\TaxationFigures;
 use App\Models\Bill;
 use App\Models\Client;
 use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
+use App\Models\Taxation;
+use App\Models\TaxationObjection;
 use App\Support\OrderCalendar;
 use App\Tenancy\CurrentFirm;
 use App\Tenancy\FirmScope;
@@ -22,7 +25,7 @@ use App\Tenancy\FirmScope;
  * never notifies twice. Lead days come from `firm.defaults.reminder_lead_days`; the bucket for d days remaining is the
  * SMALLEST lead that is at least d, so a missed run still sends the right one.
  *
- * The taxation reminders (`taxation_deadline`, `objection_deadline`) arrive with the taxation tables in Phase 8.
+ * Taxation: `objection_deadline` for every unfiled Rule 11 window, `taxation_deadline` for an open case with a Rule 65 window.
  */
 final class ReminderRunner
 {
@@ -57,6 +60,8 @@ final class ReminderRunner
                 }
 
                 $counts['no_bill_after_completion'] += $this->noBillAfterCompletion($firm);
+                $counts['objection_deadline'] += $this->objectionDeadlines($firm, $leads);
+                $counts['taxation_deadline'] += $this->taxationDeadlines($firm, $leads);
             }
         } finally {
             $this->currentFirm->set($previous);
@@ -88,6 +93,68 @@ final class ReminderRunner
                     "Bill {$bill->number} is deemed agreed ".self::in($days),
                     "Unless {$this->clientName($bill->client_id)} disputes it by {$date}, the bill is deemed agreed (Rule 6) and interest can be claimed.",
                     ['kind' => 'bill', 'id' => $bill->id], ['days_remaining' => $days, 'lead' => $lead],
+                );
+            });
+
+        return $created;
+    }
+
+    /** Unfiled Rule 11 windows closing within the longest lead, or already overdue (reminded once, on the first run after). */
+    private function objectionDeadlines(Firm $firm, array $leads): int
+    {
+        $calendar = OrderCalendar::make();
+        $until = $calendar->addDays($calendar->todayString(), max($leads))->format('Y-m-d');
+        $created = 0;
+
+        TaxationObjection::query()->withoutGlobalScopes()
+            ->where('firm_id', $firm->id)->whereNull('filed_on')->where('due_on', '<=', $until)->orderBy('due_on')
+            ->each(function (TaxationObjection $window) use ($firm, $leads, $calendar, &$created): void {
+                $case = Taxation::withoutGlobalScopes()->find($window->taxation_id);
+
+                if ($case === null) {
+                    return;
+                }
+
+                $days = $calendar->daysUntil($window->due_on);
+                $lead = $days < 0 ? 0 : self::bucket($days, $leads);
+                $what = $window->type === 'to_decision' ? 'the taxing officer\'s decision' : 'the taxing officer\'s reasons';
+                $due = $window->due_on->format('Y-m-d');
+
+                $created += $this->notifier->notify(
+                    $firm, $this->recipients->forTaxation($case), NotificationType::ObjectionDeadline, "objection:{$window->id}:{$lead}",
+                    $days < 0 ? "The time to object to {$what} has passed" : "Objection to {$what} is due ".self::in($days),
+                    "Rule 11: an objection to {$what} must be filed by {$due}.",
+                    ['kind' => 'taxation', 'id' => $case->id], ['days_remaining' => $days, 'lead' => $lead],
+                );
+            });
+
+        return $created;
+    }
+
+    /** Open cases with a Rule 65 window that closes within the longest lead. */
+    private function taxationDeadlines(Firm $firm, array $leads): int
+    {
+        $calendar = OrderCalendar::make();
+        $today = $calendar->todayString();
+        $until = $calendar->addDays($today, max($leads))->format('Y-m-d');
+        $created = 0;
+
+        Taxation::query()->withoutGlobalScopes()->where('firm_id', $firm->id)->where('status', Taxation::OPEN)->whereNotNull('costs_order_on')
+            ->each(function (Taxation $case) use ($firm, $leads, $calendar, $today, $until, &$created): void {
+                $window = TaxationFigures::rule65($case);
+
+                if ($window === null || $window['window_closes_on'] < $today || $window['window_closes_on'] > $until) {
+                    return;
+                }
+
+                $days = $calendar->daysUntil($window['window_closes_on']);
+                $lead = self::bucket($days, $leads);
+
+                $created += $this->notifier->notify(
+                    $firm, $this->recipients->forTaxation($case), NotificationType::TaxationDeadline, "rule65:{$case->id}:{$lead}",
+                    'Time to apply for taxation closes '.self::in($days),
+                    "Rule 65: the window closes on {$window['window_closes_on']}.",
+                    ['kind' => 'taxation', 'id' => $case->id], ['days_remaining' => $days, 'lead' => $lead],
                 );
             });
 
