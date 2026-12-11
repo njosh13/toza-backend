@@ -7,13 +7,14 @@ namespace App\Domain\Audit;
 use App\Models\AuditLog;
 use App\Models\Bill;
 use App\Models\Client;
+use App\Tenancy\CurrentFirm;
 use App\Models\EngagementLetter;
 use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
 use App\Models\Payment;
+use App\Models\Taxation;
 use App\Models\User;
-use App\Tenancy\CurrentFirm;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 
@@ -105,6 +106,7 @@ final class AuditLogger
             $subject instanceof Estimate => ['type' => 'estimate', 'id' => $subject->id, 'label' => $subject->number, 'matter_id' => $subject->matter_id, 'client_id' => $subject->client_id, 'bill_id' => null],
             $subject instanceof Bill => ['type' => 'bill', 'id' => $subject->id, 'label' => $subject->number, 'matter_id' => $subject->matter_id, 'client_id' => $subject->client_id, 'bill_id' => $subject->id],
             $subject instanceof Payment => ['type' => 'payment', 'id' => $subject->id, 'label' => $subject->number, 'matter_id' => $subject->matter_id, 'client_id' => $subject->client_id, 'bill_id' => $subject->bill_id],
+            $subject instanceof Taxation => ['type' => 'taxation', 'id' => $subject->id, 'label' => 'Taxation '.Bill::withoutGlobalScopes()->whereKey($subject->bill_id)->value('number'), 'matter_id' => $subject->matter_id, 'client_id' => $subject->client_id, 'bill_id' => $subject->bill_id],
             $subject instanceof EngagementLetter => ['type' => 'engagement_letter', 'id' => $subject->id, 'label' => $subject->number, 'matter_id' => $subject->matter_id, 'client_id' => Matter::withTrashed()->whereKey($subject->matter_id)->value('client_id'), 'bill_id' => null],
             $subject instanceof Matter => ['type' => 'matter', 'id' => $subject->id, 'label' => $subject->reference, 'matter_id' => $subject->id, 'client_id' => $subject->client_id, 'bill_id' => null],
             $subject instanceof Client => ['type' => 'client', 'id' => $subject->id, 'label' => $subject->client_number === null ? $subject->full_name : "{$subject->client_number} · {$subject->full_name}", 'matter_id' => null, 'client_id' => $subject->id, 'bill_id' => null],
