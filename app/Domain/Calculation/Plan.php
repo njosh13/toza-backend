@@ -19,7 +19,7 @@ final class Plan
     /** @var list<string> plain-language notes for the explainer */
     public array $notes = [];
 
-    /** Schedules 6 and 7: the costs basis and scale the litigation block reports. @var array{scale: string, costs_basis: string}|null */
+    /** Schedules 6 and 7: the costs basis, scale and rate schedule the litigation block reports. @var array{scale: string, costs_basis: string, rate_schedule: int, rule_58: bool, payment: array{amount: int, sum_claimed: int}|null}|null */
     public ?array $litigation = null;
 
     public function add(PlannedLine $line): void
