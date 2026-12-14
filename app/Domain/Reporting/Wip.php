@@ -4,58 +4,44 @@ declare(strict_types=1);
 
 namespace App\Domain\Reporting;
 
-use App\Support\OrderCalendar;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\ValidationException;
+use App\Models\Estimate;
+use Illuminate\Support\Collection;
 
-/** The `from` and `to` of a dashboard or report: 1 January of this year to today, in Nairobi days (api-contract section 17). */
-final readonly class Period
+/**
+ * Work in progress (api-contract section 16, OPEN Q16): the LATEST accepted or converted estimate of each matter that
+ * has no issued bill (a bill that was ever issued counts, a superseded one too). Estimates with no matter are ignored.
+ * The amount is the estimate's total, VAT included.
+ *
+ * One implementation serves the dashboard summary, Report 3 (unbilled work) and Report 9 (productivity).
+ */
+final class Wip
 {
-    public function __construct(public string $from, public string $to) {}
-
-    public static function from(Request $request): self
+    /**
+     * @return Collection<int, Estimate> one estimate per matter, newest accepted first, with `matter.client` loaded
+     */
+    public static function estimates(ReportScope $scope): Collection
     {
-        $data = Validator::make($request->query(), [
-            'from' => ['nullable', 'date_format:Y-m-d'],
-            'to' => ['nullable', 'date_format:Y-m-d'],
-        ])->validate();
-
-        $calendar = OrderCalendar::make();
-        $today = $calendar->todayString();
-
-        $from = $data['from'] ?? $calendar->today()->format('Y').'-01-01';
-        $to = $data['to'] ?? $today;
-
-        if ($from > $to) {
-            throw ValidationException::withMessages(['from' => ['The from date must not be after the to date.']]);
-        }
-
-        return new self($from, $to);
+        return $scope->estimates()
+            ->whereIn('estimates.status', ['accepted', 'converted'])
+            ->whereNotNull('estimates.matter_id')
+            ->whereHas('matter')
+            ->whereNotExists(fn ($q) => $q->from('bills')
+                ->whereColumn('bills.matter_id', 'estimates.matter_id')
+                ->whereNotNull('bills.issued_on')
+                ->whereNull('bills.deleted_at'))
+            ->with(['matter.client', 'matter.responsibleAdvocate'])
+            ->orderByDesc('estimates.accepted_on')
+            ->orderByDesc('estimates.created_at')
+            ->get()
+            ->unique('matter_id')
+            ->values();
     }
 
-    /** @return list<string> every calendar month from `from`'s to `to`'s, as YYYY-MM */
-    public function months(): array
+    /** @return array{total: int, matters: int} */
+    public static function totals(ReportScope $scope): array
     {
-        $months = [];
-        [$y, $m] = array_map('intval', explode('-', substr($this->from, 0, 7)));
-        [$ey, $em] = array_map('intval', explode('-', substr($this->to, 0, 7)));
+        $rows = self::estimates($scope);
 
-        while ($y < $ey || ($y === $ey && $m <= $em)) {
-            $months[] = sprintf('%04d-%02d', $y, $m);
-            $m++;
-            if ($m > 12) {
-                $m = 1;
-                $y++;
-            }
-        }
-
-        return $months;
-    }
-
-    /** @return array{from: string, to: string} */
-    public function toArray(): array
-    {
-        return ['from' => $this->from, 'to' => $this->to];
+        return ['total' => (int) $rows->sum('total_cents'), 'matters' => $rows->count()];
     }
 }
