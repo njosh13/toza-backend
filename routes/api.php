@@ -15,6 +15,7 @@ use App\Http\Controllers\Api\V1\MatterController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\PaymentController;
+use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\TaxationController;
 use App\Http\Controllers\Api\V1\UserController;
 use Illuminate\Support\Facades\Route;
@@ -56,6 +57,15 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
         Route::get('/performance', [DashboardController::class, 'performance']);
     });
 
+    Route::prefix('reports')->group(function (): void {
+        Route::get('/aged-debtors', [ReportController::class, 'agedDebtors']);
+        Route::get('/unbilled-work', [ReportController::class, 'unbilledWork']);
+        Route::get('/fees-by-schedule', [ReportController::class, 'feesBySchedule']);
+        Route::get('/taxation-outcomes', [ReportController::class, 'taxationOutcomes']);
+        Route::get('/compliance-exceptions', [ReportController::class, 'complianceExceptions']);
+        Route::get('/productivity', [ReportController::class, 'productivity']);
+    });
+
     Route::get('/users', [UserController::class, 'index']);
     Route::post('/users', [UserController::class, 'store']);
     Route::match(['put', 'patch'], '/users/{user}', [UserController::class, 'update']);
@@ -63,6 +73,7 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::get('/clients', [ClientController::class, 'index']);
     Route::post('/clients', [ClientController::class, 'store']);
     Route::get('/clients/{client}', [ClientController::class, 'show']);
+    Route::get('/clients/{client}/statement', [ClientController::class, 'statement']);
     Route::match(['put', 'patch'], '/clients/{client}', [ClientController::class, 'update']);
     Route::delete('/clients/{client}', [ClientController::class, 'destroy']);
 
