@@ -22,7 +22,7 @@ final class BillSql
 
     public const PAYABLE = 'COALESCE(bills.allowed_total_cents, bills.total_cents)';
 
-    private static function balanceSql(): string
+    public static function balanceSql(): string
     {
         return '('.self::PAYABLE.' - '.self::PAID.' - '.self::WRITTEN_OFF.')';
     }
