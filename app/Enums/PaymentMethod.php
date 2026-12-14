@@ -8,4 +8,5 @@ enum PaymentMethod: string
 {
     case Mpesa = 'mpesa';
     case Bank = 'bank';
+    case Cash = 'cash';
 }
