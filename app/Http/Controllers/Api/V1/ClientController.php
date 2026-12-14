@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Auth\Action;
 use App\Domain\Audit\AuditLogger;
 use App\Domain\Audit\Changes;
 use App\Domain\Audit\Tracked;
+use App\Domain\Reporting\ClientStatement;
+use App\Domain\Reporting\Period;
 use App\Http\Api\ApiResponse;
 use App\Http\Api\InvalidStateException;
 use App\Http\Api\ListQuery;
@@ -20,6 +23,7 @@ use App\Models\Estimate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 
 /** Clients are visible to every role (api-contract section 2). */
 final class ClientController extends Controller
@@ -65,6 +69,16 @@ final class ClientController extends Controller
     public function show(string $client): JsonResponse
     {
         return ApiResponse::item(new ClientResource(Visible::open(Client::class, $client)));
+    }
+
+    /** GET /clients/{client}/statement?from&to: the firm-wide ledger, so not for an associate (answer order 404, 403, 422) */
+    public function statement(Request $request, ClientStatement $statement, string $client): JsonResponse
+    {
+        $record = Visible::open(Client::class, $client);
+
+        Gate::authorize(Action::DataFirm->value);
+
+        return response()->json(['data' => $statement->build($record, Period::from($request))]);
     }
 
     /** PATCH|PUT /clients/{client} */
