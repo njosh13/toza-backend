@@ -9,6 +9,7 @@ use App\Domain\Billing\BillDraft;
 use App\Domain\Billing\BillWorkflow;
 use App\Domain\Billing\PaymentWorkflow;
 use App\Domain\Calculation\CalculationInput;
+use App\Domain\Documents\DocumentSubjects;
 use App\Domain\Estimate\EngagementLetterWorkflow;
 use App\Domain\Estimate\EstimateDraft;
 use App\Domain\Estimate\EstimateWorkflow;
@@ -23,6 +24,7 @@ use App\Models\Client;
 use App\Models\Estimate;
 use App\Models\Firm;
 use App\Models\Matter;
+use App\Models\Payment;
 use App\Models\User;
 use App\Tenancy\CurrentFirm;
 use Carbon\CarbonImmutable;
@@ -114,6 +116,7 @@ final class DemoSeeder extends Seeder
             $this->moreMatters($firm, compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina', 'zawadi'));
             $this->estimatesAndLetters($firm->refresh(), compact('wanjiku', 'acme', 'savanna', 'mission', 'county', 'kamau'), compact('peter', 'amina'));
             $this->billsAndPayments($firm, compact('wanjiru', 'peter', 'amina', 'zawadi'));
+            $this->documents(compact('peter', 'amina'));
         } finally {
             auth()->forgetGuards();
         }
@@ -326,6 +329,37 @@ final class DemoSeeder extends Seeder
         // Rule 6 and Rule 7: the daily job, then a claim for interest on the sale.
         $bills->deemAgreedDue();
         $bills->claimInterest($sale->refresh(), $day(5));
+    }
+
+    /**
+     * The record of some PDFs the frontend produced (Phase 9c): a fee estimate, a fee note, a receipt and an interest statement
+     * on an issued bill (one of them downloaded twice, as the frontend does after each download or share), and a client
+     * statement. Made through the same service as POST /documents.
+     *
+     * @param  array<string, User>  $u
+     */
+    private function documents(array $u): void
+    {
+        $documents = app(DocumentSubjects::class);
+
+        $estimate = Estimate::query()->whereNotNull('matter_id')->orderBy('created_at')->first();
+        $bill = Bill::query()->whereNotNull('number')->where('status', 'issued')->orderBy('issued_on')->first();
+        $payment = Payment::query()->whereNull('voided_at')->orderBy('paid_on')->first();
+
+        if ($estimate !== null) {
+            $documents->record($u['amina'], 'fee_estimate', 'estimate', $estimate, $estimate->number);
+        }
+
+        if ($bill !== null) {
+            $documents->record($u['peter'], 'fee_note', 'bill', $bill, $bill->number);
+            $documents->record($u['peter'], 'fee_note', 'bill', $bill, $bill->number);
+            $documents->record($u['peter'], 'interest_statement', 'bill', $bill, null);
+            $documents->record($u['peter'], 'client_statement', 'client', $bill->client()->firstOrFail(), null);
+        }
+
+        if ($payment !== null) {
+            $documents->record($u['peter'], 'receipt', 'payment', $payment, $payment->number);
+        }
     }
 
     /**
