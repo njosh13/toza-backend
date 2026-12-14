@@ -15,7 +15,6 @@ use App\Support\OrderCalendar;
 use App\Tenancy\CurrentFirm;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -306,21 +305,7 @@ final class Dashboard
     /** @return array<string, mixed> decided cases, by decision date; amounts before VAT */
     private function taxation(ReportScope $scope, Period $period): array
     {
-        $cases = $scope->taxations()->where('taxations.status', 'decided')->whereBetween('taxations.decision_on', [$period->from, $period->to])
-            ->join('matters', 'matters.id', '=', 'taxations.matter_id')->join('bills', 'bills.id', '=', 'taxations.bill_id')
-            ->select('taxations.id', 'matters.forum')
-            ->selectRaw('COALESCE(matters.responsible_advocate_id, bills.created_by) AS advocate_user_id')
-            ->toBase()->get();
-
-        $sums = DB::table('taxation_items')->whereIn('taxation_id', $cases->pluck('id'))
-            ->selectRaw('taxation_id, SUM(claimed_cents) AS claimed, SUM(taxed_off_cents) AS taken_off')->groupBy('taxation_id')->get()->keyBy('taxation_id');
-
-        $rows = $cases->map(fn ($c) => [
-            'forum' => $c->forum, 'advocate_user_id' => $c->advocate_user_id,
-            'claimed' => (int) ($sums[$c->id]->claimed ?? 0), 'taken_off' => (int) ($sums[$c->id]->taken_off ?? 0),
-        ]);
-
-        $advocates = User::query()->whereIn('id', $rows->pluck('advocate_user_id')->filter()->unique())->get()->keyBy('id');
+        $rows = TaxationOutcomes::rows($scope, $period);
 
         $roll = fn (Collection $g) => ['cases' => $g->count(), 'claimed' => (int) $g->sum('claimed'), 'taken_off' => (int) $g->sum('taken_off'), 'share' => self::rate((int) $g->sum('taken_off'), (int) $g->sum('claimed'))];
 
@@ -330,11 +315,9 @@ final class Dashboard
             'taken_off' => (int) $rows->sum('taken_off'),
             'average_share' => self::rate((int) $rows->sum('taken_off'), (int) $rows->sum('claimed')),
             'by_court' => $rows->groupBy('forum')->map(fn (Collection $g, $forum) => ['forum' => (string) $forum, ...$roll($g)])->sortByDesc('cases')->values()->all(),
-            'by_advocate' => $rows->groupBy(fn ($r) => $r['advocate_user_id'] ?? 'none')->map(function (Collection $g, $id) use ($advocates, $roll) {
-                $user = $advocates[$id] ?? null;
-
-                return ['advocate_id' => $user?->public_id, 'advocate_name' => $user?->name ?? 'Unassigned', ...$roll($g)];
-            })->sortByDesc('cases')->values()->all(),
+            'by_advocate' => $rows->groupBy(fn ($r) => $r['advocate_id'] ?? 'none')->map(fn (Collection $g) => [
+                'advocate_id' => $g->first()['advocate_id'], 'advocate_name' => $g->first()['advocate_name'] ?? 'Unassigned', ...$roll($g),
+            ])->sortByDesc('cases')->values()->all(),
         ];
     }
 
