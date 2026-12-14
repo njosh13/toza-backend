@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\BillController;
 use App\Http\Controllers\Api\V1\CalculationController;
 use App\Http\Controllers\Api\V1\ClientController;
 use App\Http\Controllers\Api\V1\DashboardController;
+use App\Http\Controllers\Api\V1\DocumentController;
 use App\Http\Controllers\Api\V1\EngagementLetterController;
 use App\Http\Controllers\Api\V1\EstimateController;
 use App\Http\Controllers\Api\V1\FirmController;
@@ -46,6 +47,9 @@ Route::middleware(['auth:web', 'active'])->group(function (): void {
     Route::put('/notification-preferences', [NotificationController::class, 'updatePreferences']);
 
     Route::get('/audit-logs', [AuditLogController::class, 'index']);
+
+    Route::get('/documents', [DocumentController::class, 'index']);
+    Route::post('/documents', [DocumentController::class, 'store']);
 
     Route::prefix('dashboard')->group(function (): void {
         Route::get('/summary', [DashboardController::class, 'summary']);
